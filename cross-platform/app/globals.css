@@ -648,3 +648,24 @@ button:disabled[data-hint] { pointer-events:none; }
 .ml-labeling-voter > label:first-child { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:650; color:#29384f; cursor:pointer; }
 .ml-labeling-rule { margin:4px 0 0; font-size:13px; font-weight:650; color:#29384f; }
 .ml-labeling-dialog select { height:auto; min-height:34px; padding-top:4px; padding-bottom:4px; line-height:1.5; }
+
+/* Field outline: fills the window, the picture gets all the room between the two bars. */
+.field-workspace { position:fixed; inset:0; z-index:55; display:flex; flex-direction:column; background:var(--window); color:var(--label); }
+.field-workspace-bar { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px 10px; padding:10px 18px; background:var(--content); }
+.field-workspace-title { flex:1 1 300px; min-width:0; }
+.field-workspace-title h2 { margin:0; font-size:17px; font-weight:650; }
+.field-workspace-title p { margin:2px 0 0; color:var(--label-2); font-size:13px; line-height:1.4; }
+.field-workspace-zoom { display:flex; align-items:center; gap:4px; }
+.field-workspace-zoom output { min-width:48px; text-align:center; font-size:13px; font-variant-numeric:tabular-nums; }
+.field-workspace-stage { flex:1 1 0; min-height:0; overflow:auto; overscroll-behavior:contain; display:flex; background:var(--stage); }
+.field-workspace-stage > * { flex:none; margin:auto; }
+.field-workspace .field-editor-image-wrap { max-width:none; border:24px solid transparent; box-sizing:content-box; }
+.field-workspace .field-editor-image-wrap img { width:100%; max-width:none; max-height:none; border-radius:0; }
+.field-workspace .field-editor-edge-catcher { inset:-24px; }
+.field-workspace .field-editor-dot { width:20px; height:20px; margin:-10px 0 0 -10px; border:2px solid #000; }
+.field-workspace .field-editor-dot::before, .field-editor-middle::before { content:''; position:absolute; inset:-10px; border-radius:50%; }
+.field-workspace .field-editor-dot:focus-visible { outline:3px solid #fff; outline-offset:2px; }
+.field-editor-middle { position:absolute; width:12px; height:12px; margin:-6px 0 0 -6px; border:1px solid #000; border-radius:50%; background:#fff; cursor:copy; touch-action:none; }
+.field-workspace .secondary-button.active { border-color:var(--blue); color:var(--blue); }
+.field-workspace .field-editor-remove { color:var(--sys-red); }
+.field-workspace .field-editor-remove.armed { background:var(--sys-red); border-color:var(--sys-red); color:#fff; }
