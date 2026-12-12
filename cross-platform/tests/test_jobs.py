@@ -137,6 +137,29 @@ class QueueTests(JobTestCase):
         self.assertIn("exited with code 3", finished["error"])
 
 
+class LogTests(unittest.TestCase):
+    def test_the_copied_log_is_complete_and_without_personal_paths(self):
+        state = local_worker.STATE
+        before = (state.log, state.project_root, state.error)
+        try:
+            project = Path.home() / "Videos" / "Some Club"
+            state.log, state.project_root, state.error = [], project / ".reco-training", f"cannot read {project}/a.mp4"
+            for number in range(400):
+                state.append_log(f"line {number}")
+            state.append_log(f"{Path.home()}/lib/python/x.py {local_worker.BASE_DIR}/ml_worker.py")
+            state.append_log("\x1b[1;36m0.68\x1b[0m mAP")
+            text = local_worker.log_text()
+        finally:
+            state.log, state.project_root, state.error = before
+        self.assertIn("line 0\n", text)  # the status only shows the last 80 lines
+        self.assertIn("line 399\n", text)
+        self.assertIn("Error: cannot read <project>/a.mp4", text)
+        self.assertIn("~/lib/python/x.py <app>/ml_worker.py", text)
+        self.assertNotIn(str(Path.home()), text)
+        self.assertNotIn("Some Club", text)
+        self.assertIn("\n0.68 mAP\n", text)
+
+
 class CancelTests(JobTestCase):
     def start_export(self) -> dict:
         exports = self.root / "exports" / "onnx"

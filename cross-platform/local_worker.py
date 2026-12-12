@@ -254,6 +254,29 @@ def app_version() -> str:
     return "unknown"
 
 
+def log_text() -> str:
+    """The whole log of this session with what is needed to understand it, ready to paste into a
+    message: the home folder (and with it the user name) and the project folder are replaced."""
+    with STATE.lock:
+        lines, root, error = list(STATE.log), STATE.project_root, STATE.error
+    header = [f"Reco Trainer {app_version()}", f"{platform.system()} {platform.release()} {platform.machine()} · Python {platform.python_version()}",
+              time.strftime("%Y-%m-%d %H:%M:%S")]
+    site = sorted(ml_venv(root).glob("lib/python*/site-packages")) + [ml_venv(root) / "Lib" / "site-packages"]
+    wanted = ("rfdetr", "torch", "ultralytics", "transformers")
+    versions = [info.name.removesuffix(".dist-info") for folder in site if folder.is_dir() for info in sorted(folder.glob("*.dist-info")) if info.name.split("-")[0].lower() in wanted]
+    if versions:
+        header.append("ML: " + ", ".join(versions))
+    if error:
+        header.append(f"Error: {error}")
+    text = re.sub(r"\x1b\[[0-9;]*m", "", "\n".join([*header, "", *lines]) + "\n")  # without colour codes
+    places = [(root.parent if root else None, "<project>"), (BASE_DIR, "<app>"), (Path.home(), "~")]
+    for place, name in places:
+        if place is not None and len(str(place)) > 3:
+            for spelling in {str(place), place.as_posix(), str(place).replace("\\", "\\\\")}:
+                text = text.replace(spelling, name)
+    return text
+
+
 def model_registry_snapshot(root: Path | None) -> list[dict]:
     """Registry models with their license (shown in the UI) and whether they are downloaded."""
     try:
@@ -412,6 +435,7 @@ class JobManager:
             job, target, args, kwargs = self.queue.pop(0)
             job.update(status="running", startedAt=time.time())
             self.current = job
+        STATE.append_log(f"=== {time.strftime('%H:%M:%S')} {job['type']} ===")
         CANCEL_REQUESTED.clear()
         LAST_USER_ERROR["message"] = None
         STATE.update(busy=True, error=None, stage=None, detail=None, progress=0.0, result=None)
@@ -434,6 +458,7 @@ class JobManager:
                 self.current = None
                 self.finished.insert(0, job)
                 del self.finished[10:]
+            STATE.append_log(f"=== {time.strftime('%H:%M:%S')} {job['type']}: {status} ===")
             CANCEL_REQUESTED.clear()
             STATE.update(busy=False, stage=None, detail=None)
             if status == "failed":
@@ -3573,13 +3598,13 @@ def gpu_test_action(payload: dict) -> None:
             STATE.update(operation="gpu-test", busy=True, error=None)
         elif venv_python.is_file() and os.name == "nt" and onnxruntime_distributions(venv_python) != ["onnxruntime-directml"]:
             install_directml_runtime(venv_python)
-        setup_log = list(STATE.log)
+        setup_log = list(STATE.log[-250:])
         summary = run_gpu_diagnosis(str(payload.get("trigger") or "test"), {"setupLog": setup_log})
     except OperationCancelled:
         raise
     except Exception as error:  # noqa: BLE001
         STATE.append_log(str(error))
-        summary = run_gpu_diagnosis("test", {"setupLog": list(STATE.log), "setupError": str(error)})
+        summary = run_gpu_diagnosis("test", {"setupLog": list(STATE.log[-250:]), "setupError": str(error)})
     _ACCELERATOR_CACHE.clear()
     _TIER_CACHE.clear()
     STATE.update(operation="ready", busy=False, progress=1.0, message=localized(
@@ -3901,6 +3926,15 @@ def ml_action(action: str, payload: dict) -> None:
             result = run_logged(command, rocm_training_env()) if rocm_used else run_logged(command)
             if rocm_used:
                 remember_rocm_problem(None)
+            if action == "train-batch" and result and result.get("done", 0) < result.get("total", 0):
+                failed = result["total"] - result["done"]
+                STATE.update(project=load_project(root), operation="ready", busy=False, progress=1.0, message=localized(
+                    f"Training beendet: {failed} von {result['total']} Modellen nicht fertig geworden. Der Grund steht im Bericht und im Protokoll.",
+                    f"Training finished: {failed} of {result['total']} models did not finish. The report and the log name the reason.",
+                    f"Entrenamiento terminado: {failed} de {result['total']} modelos no terminaron. El motivo está en el informe y en el registro.",
+                    f"Entraînement terminé : {failed} modèles sur {result['total']} n’ont pas abouti. La raison figure dans le rapport et le journal.",
+                ))
+                return
             if action == "consistency-suggest" and result:
                 STATE.update(project=load_project(root), operation="ready", busy=False, progress=1.0, message=localized(
                     f"Vorschläge für {result.get('suggestions')} von {result.get('checked')} markierten Bildern berechnet.",
@@ -4454,6 +4488,9 @@ class Handler(BaseHTTPRequestHandler):
                 "offline": bool(index.get("offline")), "notYetPublished": bool(index.get("notYetPublished")), "sport": sport,
                 "comparison": document.get("hubComparison"),
             })
+            return
+        if route.path == "/api/log":
+            self.json_response({"text": log_text()})
             return
         if route.path == "/api/batch-report":
             root = STATE.project_root

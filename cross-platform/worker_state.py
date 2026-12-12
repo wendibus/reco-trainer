@@ -31,6 +31,9 @@ def wait_for_change(seen: int, timeout: float) -> int:
         return _CHANGE_COUNTER
 
 
+LOG_LINES = 20000  # a night of training; the status shows only the end, /api/log all of it
+
+
 class LocalState:
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -87,7 +90,7 @@ class LocalState:
             clean = line.rstrip()
             if clean:
                 self.log.append(clean)
-                self.log = self.log[-250:]
+                del self.log[:-LOG_LINES]
 
 
 STATE = LocalState()
