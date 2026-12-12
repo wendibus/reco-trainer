@@ -2316,8 +2316,8 @@ def ml_label_detect(args: argparse.Namespace) -> None:
             others, run_boxes = frame.get("annotations", []), model_boxes
         run_boxes = label_vote.one_box_per_person(run_boxes)
         if args.final:
-            run_boxes, cut = sam3_labeler.apply_limits(run_boxes, info.get("limits") or {}, lambda box: str(box["category"]), label_vote.rank)
-            if cut:
+            run_boxes, _cut, over = sam3_labeler.apply_vote_limits(run_boxes, info.get("limits") or {})
+            if over:
                 label_vote.set_flag(frame, "over-limit", True)
         open_questions = sum(1 for box in run_boxes if box.get("disputed"))
         label_vote.set_flag(frame, label_vote.FLAG, bool(open_questions))
@@ -2462,10 +2462,10 @@ def ml_label_verify(args: argparse.Namespace) -> None:
                     stats["relabelled"] -= 1
             run_boxes = [box for box in kept if of_this_run(frame, box)]
             other_boxes = [box for box in kept if not of_this_run(frame, box)]
-            run_boxes, cut = sam3_labeler.apply_limits(run_boxes, limits, lambda box: str(box.get("category")), label_vote.rank)
+            run_boxes, cut, over = sam3_labeler.apply_vote_limits(run_boxes, limits)
             kept = [*other_boxes, *run_boxes]
-            if cut:
-                stats["removed"] += cut
+            stats["removed"] += cut
+            if over:
                 frame["reviewFlags"] = [*[flag for flag in frame.get("reviewFlags", []) if flag != "over-limit"], "over-limit"]
         for box in kept:
             box.pop("previousCategory", None)

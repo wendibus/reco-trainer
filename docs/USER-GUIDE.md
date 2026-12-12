@@ -240,7 +240,7 @@ The older **CPU model (ONNX)** export writes RF-DETR's own ONNX layout (two outp
    - A model abstains for classes it never learned; that is not a vote against.
    - A model that never learned referees suggests them by their clothes (basketball: grey shirt and black trousers). This only adds a hint: if SAM 3 says player, the box stays a player and is disputed until Qwen or you decide. If more people match than there can be referees, a team wears those colours and the rule is skipped for that image.
    - Without Qwen a disputed box stays and the image is flagged for review. With only one search method, Qwen checks every box.
-3. **Classes**: short English search terms for SAM 3, and per class the minimum confidence. **Whole pitch in view** limits each class to what the sport allows (basketball: 10 players, 2 referees, 1 ball); boxes with more votes are kept first. Implausible boxes (lying "players", huge "balls") are dropped.
+3. **Classes**: short English search terms for SAM 3, and per class the minimum confidence. **Whole pitch in view** limits each class to what the sport allows (basketball: 10 players, 2 referees, 1 ball); boxes with more votes are kept first, and balls with two of three votes always stay (warm-up with several balls). Implausible boxes (lying "players", huge "balls") are dropped.
 
 On computers without a capable graphics card only the model is preselected, because SAM 3 and Qwen would be very slow there. The model and Qwen need **Set up ML** first.
 

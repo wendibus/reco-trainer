@@ -166,6 +166,19 @@ class GeometryTests(unittest.TestCase):
         for sport, limits in sam3_labeler.SQUAD_LIMITS.items():
             self.assertEqual(sorted(limits), sorted(sam3_labeler.default_prompts(sport)), sport)
 
+    def test_balls_with_two_votes_stay_above_the_limit(self):
+        def item(category, confidence, sam3, model):
+            return {"category": category, "confidence": confidence, "votes": {"sam3": sam3, "model": model}}
+
+        sure, sure_too, single = item("ball", 0.5, True, True), item("ball", 0.4, True, True), item("ball", 0.9, True, False)
+        players = [item("player", 0.9, True, True), item("player", 0.8, True, True)]
+        limits = {"ball": 1, "player": 1}
+        self.assertEqual(sam3_labeler.apply_vote_limits([single, sure, sure_too, *players], limits), ([sure, sure_too, players[0]], 2, True))
+        self.assertEqual(sam3_labeler.apply_vote_limits([sure, sure_too], limits), ([sure, sure_too], 0, True))  # still flagged
+        by_qwen = {**single, "votes": {"sam3": True, "model": False, "vlm": True}}
+        self.assertEqual(sam3_labeler.apply_vote_limits([sure, by_qwen], limits), ([sure, by_qwen], 0, True))
+        self.assertEqual(sam3_labeler.apply_vote_limits([single], limits), ([single], 0, False))
+
     def test_default_prompts_for_every_sport_class(self):
         spec = importlib.util.spec_from_file_location("local_worker_for_prompts", HERE / "local_worker.py")
         worker = importlib.util.module_from_spec(spec)

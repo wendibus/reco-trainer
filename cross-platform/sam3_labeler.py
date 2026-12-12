@@ -129,6 +129,24 @@ def apply_limits(items: list[Any], limits: dict[str, int], category_of: Callable
     return [item for index, item in enumerate(items) if index not in dropped], len(dropped)
 
 
+def apply_vote_limits(boxes: list[dict[str, Any]], limits: dict[str, int]) -> tuple[list[dict[str, Any]], int, bool]:
+    """apply_limits after a vote, boxes with more votes first. A ball with two of three votes stays even above
+    the limit: in a warm-up there really are several, and an unmarked one teaches the model to miss
+    balls. Returns the kept boxes, how many were cut, and whether a class was over its limit."""
+    def sure_ball(box: dict[str, Any]) -> bool:
+        return box.get("category") in SMALL_CATEGORIES and label_vote.rank(box)[0] >= 2
+
+    room = dict(limits)
+    for box in boxes:
+        if sure_ball(box) and box["category"] in room:
+            room[box["category"]] = max(0, room[box["category"]] - 1)
+    others, cut = apply_limits([box for box in boxes if not sure_ball(box)], room, lambda box: str(box.get("category")), label_vote.rank)
+    kept_ids = {id(box) for box in others}
+    kept = [box for box in boxes if sure_ball(box) or id(box) in kept_ids]
+    over = cut > 0 or any(sum(box.get("category") == category for box in kept) > limit for category, limit in limits.items())
+    return kept, cut, over
+
+
 def default_prompts(sport: str) -> dict[str, list[str]]:
     return {category: list(prompts) for category, prompts in DEFAULT_PROMPTS.get(sport, DEFAULT_PROMPTS["basketball"]).items()}
 
