@@ -436,6 +436,26 @@ class CallWithSupportedKwargsModelConstructionTests(unittest.TestCase):
         self.assertEqual(model.kwargs, {"device": "cpu", "num_classes": 3})
         self.assertEqual(ignored, [])
 
+    def test_a_switch_a_newer_release_dropped_does_not_stop_the_training(self):
+        def train(known):
+            def call(**kwargs):
+                unknown = sorted(set(kwargs) - known)
+                if unknown:
+                    raise ValueError("1 validation error for TrainConfig\n  Value error, Unknown parameter(s): " + ", ".join(f"'{name}'" for name in unknown) + ". Available parameter(s): epochs, seed.")
+                return kwargs
+            return call
+
+        options = {"epochs": 5, "seed": 42, "eval_ema_only": True, "tensorboard": False}
+        result, ignored = ml_worker.call_with_supported_kwargs(train({"epochs", "seed"}), options)
+        self.assertEqual((result, ignored), ({"epochs": 5, "seed": 42}, ["eval_ema_only", "tensorboard"]))
+        with self.assertRaises(ValueError):  # never trains with another number of epochs than asked for
+            ml_worker.call_with_supported_kwargs(train({"seed"}), options)
+
+        def broken(**kwargs):
+            raise ValueError("no images")
+        with self.assertRaisesRegex(ValueError, "no images"):
+            ml_worker.call_with_supported_kwargs(broken, options)
+
 
 class ModelLibraryTests(unittest.TestCase):
     def setUp(self):

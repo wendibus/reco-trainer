@@ -166,6 +166,14 @@ class BatchRunTests(unittest.TestCase):
         with mock.patch.object(ml_worker.os, "name", "posix"), mock.patch.dict(ml_worker.os.environ, {"ROCM_SDK_TARGET_FAMILY": "custom"}):
             self.assertFalse(ml_worker.hard_exit_after_work())
 
+    def test_the_report_names_the_cause_of_a_crash(self):
+        tail = ["  File \"x.py\", line 1, in train", "pydantic_core._pydantic_core.ValidationError: 1 validation error for TrainConfig",
+                "  Value error, Unknown parameter(s): 'old'.", "    For further information visit https://errors.pydantic.dev/2.14/v/value_error"]
+        self.assertEqual(ml_worker.failure_cause(tail, 1), "pydantic_core._pydantic_core.ValidationError: 1 validation error for TrainConfig Value error, Unknown parameter(s): 'old'.")
+        self.assertEqual(ml_worker.failure_cause(["RuntimeError: MPS out of memory", "a note"], 1), "RuntimeError: MPS out of memory")
+        self.assertEqual(ml_worker.failure_cause(["Killed"], 137), "Killed")
+        self.assertEqual(ml_worker.failure_cause([], 137), "exit code 137")
+
 
 class BatchStepProcessTests(unittest.TestCase):
     """run_batch_step with real child processes: a step that hangs must not stop the batch."""

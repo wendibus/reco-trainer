@@ -280,14 +280,27 @@ class EpochProgressWatcher:
             print(f"RECO_PROGRESS {min(epoch, self.target)} {self.target}", file=sys.stderr, flush=True)
 
 
+# Training without these would do something else than asked for.
+ESSENTIAL_TRAIN_OPTIONS = {"dataset_dir", "output_dir", "epochs", "batch_size", "device", "resume", "lr", "num_classes"}
+
+
 def call_with_supported_kwargs(function, kwargs: dict[str, Any]) -> tuple[Any, list[str]]:
-    """Use newer RF-DETR performance switches while staying compatible with older installs."""
+    """Use RF-DETR's optional switches while staying compatible with older and newer installs."""
     try:
         signature = inspect.signature(function)
     except (TypeError, ValueError):
         return function(**kwargs), []
     if any(parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in signature.parameters.values()):
-        return function(**kwargs), []
+        try:
+            return function(**kwargs), []
+        except ValueError as error:
+            # RF-DETR takes **kwargs but checks the names before it starts: a release that dropped a
+            # switch (1.13: eval_ema_only, now the default) must not stop the training.
+            match = re.search(r"Unknown parameter\(s\): ((?:'\w+'(?:, )?)+)", str(error))
+            unknown = set(re.findall(r"'(\w+)'", match.group(1))) & set(kwargs) if match else set()
+            if not unknown or unknown & ESSENTIAL_TRAIN_OPTIONS:
+                raise
+        return function(**{key: value for key, value in kwargs.items() if key not in unknown}), sorted(unknown)
     supported = {key: value for key, value in kwargs.items() if key in signature.parameters}
     ignored = sorted(set(kwargs) - set(supported))
     return function(**supported), ignored
@@ -3618,9 +3631,9 @@ def train(args: argparse.Namespace) -> None:
     if ignored:
         emit(localized(
             args.language,
-            f"Die installierte RF-DETR-Version kennt diese optionalen Optimierungen noch nicht: "
+            f"Die installierte RF-DETR-Version kennt diese optionalen Einstellungen nicht: "
             f"{', '.join(ignored)}.",
-            f"The installed RF-DETR version does not yet support these optional optimizations: "
+            f"The installed RF-DETR version does not support these optional settings: "
             f"{', '.join(ignored)}.",
         ))
     stage(3, 3, localized(args.language, "Bestes Modell bewerten", "Evaluate the best model", "Evaluar el mejor modelo", "Évaluer le meilleur modèle"))
@@ -4234,7 +4247,7 @@ def run_batch_step(command: list[str], prefix: str, index: int, count: int, env:
             elif idle_limit is not None and now - last_output > idle_limit:
                 emit(localized_step_stopped(prefix, language))
                 stop_process_tree(process)
-                return 124, None, [*tail, f"no output for {int(idle_limit)} s"][-5:]
+                return 124, None, [*tail, f"no output for {int(idle_limit)} s"]
             continue
         if line is None:
             break
@@ -4251,12 +4264,24 @@ def run_batch_step(command: list[str], prefix: str, index: int, count: int, env:
         else:
             emit(line)
             if line.strip():
-                tail = [*tail, line][-5:]
+                tail = [*tail, line][-40:]
     try:
         return process.wait(timeout=30), last_json, tail
     except subprocess.TimeoutExpired:
         stop_process_tree(process)
         return (0 if last_json is not None else 124), last_json, tail
+
+
+def failure_cause(tail: list[str], code: int) -> str:
+    """The line of a crash that names the cause. The last line is often only a link or a note, and
+    pydantic puts the reason below "1 validation error for ..."."""
+    for index in range(len(tail) - 1, -1, -1):
+        if re.match(r"[A-Za-z_][\w.]*(?:Error|Exception|Failure)\b", tail[index]):
+            detail = [tail[index].strip()]
+            if "validation error" in tail[index]:
+                detail += [line.strip() for line in tail[index + 1:] if "errors.pydantic.dev" not in line][:2]
+            return " ".join(detail)[:400]
+    return tail[-1].strip()[:400] if tail else f"exit code {code}"
 
 
 def localized_step_stopped(prefix: str, language: str, finished: bool = False) -> str:
@@ -4317,7 +4342,7 @@ def train_batch(args: argparse.Namespace) -> None:
         code, _, tail = run_batch_step(command, title, number, len(results), ROCM_STEP_ENV if rocm else None, language=args.language)
         entry["minutes"] = round((time.time() - started) / 60.0, 1)
         if code != 0:
-            entry.update(status="failed", error=tail[-1] if tail else f"exit code {code}")
+            entry.update(status="failed", error=failure_cause(tail, code))
             emit(localized(args.language, f"{title} fehlgeschlagen, weiter mit dem nächsten Modell.", f"{title} failed, continuing with the next model.", f"{title} falló, se continúa con el siguiente modelo.", f"{title} a échoué, passage au modèle suivant."))
             atomic_json(report_path, report)
             continue
@@ -4331,7 +4356,7 @@ def train_batch(args: argparse.Namespace) -> None:
             if code == 0 and line:
                 entry.update(json.loads(line))
             else:
-                entry["sweepError"] = tail[-1] if tail else f"exit code {code}"
+                entry["sweepError"] = failure_cause(tail, code)
         report["recommended"] = recommended_model(results)
         atomic_json(report_path, report)
     report["finishedAt"] = datetime.now(timezone.utc).isoformat()
