@@ -38,6 +38,8 @@ copy_common() {
     --exclude '/runs' \
     --exclude '__pycache__' \
     --exclude '*.pyc' \
+    --exclude '*.pid' \
+    --exclude 'Start Reco Trainer AI (*).command' \
     "$PROJECT_DIR/" "$destination/"
   cp "$ML_WORKER" "$destination/ml_worker.py"
 }
