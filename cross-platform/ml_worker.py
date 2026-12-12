@@ -2742,12 +2742,130 @@ def consistency_check(args: argparse.Namespace) -> None:
     print(json.dumps(summary, ensure_ascii=False))
 
 
+def labeling_detectors(project_root: Path, size: str, base_size: str, categories: list[str], language: str) -> list[tuple[Callable[[], Any], list[str], set[str]]]:
+    """Which detectors can find the chosen classes: [(load the model, its classes, generic ones)].
+
+    The project's own model answers for every class it was trained on (a combined model through its
+    members). People and the ball it does not know come from the RF-DETR base model, which only
+    knows "person" in general. Classes nobody knows are missing: there the detector abstains."""
+    detectors: list[tuple[Callable[[], Any], list[str], set[str]]] = []
+    covered: set[str] = set()
+    active = active_library_manifest(project_root)
+    if newest_checkpoint(project_root, size) is not None or active is not None:
+        manifest = active_model_manifest(project_root, size)
+        known = active_model_classes(project_root, size)
+        own = [category for category in categories if known is None or category in known]
+        members = ((manifest or {}).get("ensemble") or {}).get("members") or []
+        if members:
+            package = (project_root / "models" / "library" / str(manifest["packageID"])).resolve()
+            for member in members:
+                wanted = [category for category in own if category in set(member.get("categories", []))]
+                if wanted:
+                    detectors.append((lambda member=member: ensemble_member_model(package, member, language), wanted, set()))
+                    covered.update(wanted)
+        elif own:
+            detectors.append((lambda: model_instance(project_root, size, trained=True, language=language), own, set()))
+            covered.update(own)
+    missing = [category for category in categories if category in {"ball", "puck", "player"} and category not in covered]
+    if missing:
+        detectors.append((lambda: model_instance(project_root, base_size, trained=False, language=language), missing, {"player"} & set(missing)))
+    return detectors
+
+
+def ml_label_detect(args: argparse.Namespace) -> None:
+    """The project's own detector as a labeling method of a run: alone, or as the second vote next to
+    SAM 3 (see label_vote.py). Boxes both find are settled; the others are marked as disputed."""
+    import label_vote
+    import sam3_labeler
+
+    project_root = Path(args.project).resolve()
+    document = require_project(project_root, args.language)
+    categories = [item for item in args.categories.split(",") if item]
+    frames = [frame for frame in document.get("frames", []) if (frame.get("mlLabeling") or {}).get("run") == args.run and not frame["mlLabeling"].get("detector")]
+    detectors = labeling_detectors(project_root, args.model, teacher_size(args.teacher, hardware_tier(args.tier)), categories, args.language)
+    known = {category for _load, wanted, _generic in detectors for category in wanted}
+    generic = {category for _load, _wanted, general in detectors for category in general}
+    silent = [category for category in categories if category not in known]
+    if silent:
+        emit(localized(
+            args.language,
+            f"Das Modell kennt {', '.join(silent)} nicht und enthält sich dort.",
+            f"The model does not know {', '.join(silent)} and abstains there.",
+        ))
+    if not detectors and any(not frame["mlLabeling"].get("done") for frame in frames):
+        raise SystemExit(localized(
+            args.language,
+            "Das Modell kennt keine der gewählten Klassen. Bitte SAM 3 dazunehmen oder zuerst ein Modell mit diesen Klassen trainieren.",
+            "The model knows none of the chosen classes. Add SAM 3, or train a model with these classes first.",
+        ))
+
+    found: dict[str, list[tuple[tuple[float, float, float, float], float, str]]] = {frame["id"]: [] for frame in frames}
+    steps = len(detectors) * len(frames)
+    with tempfile.TemporaryDirectory(prefix="reco-detect-") as temporary:
+        for number, (load, wanted, _general) in enumerate(detectors):
+            model = load()
+            names_to_category = detection_category_map(wanted)
+            for index, frame in enumerate(frames, start=1):
+                region = sam3_labeler.Region(project_root, frame)
+                path = region.path
+                if not region.whole:
+                    path = Path(temporary) / "region.jpg"
+                    region.image.save(path, quality=95)
+                detections = normalize_detection_batch(model.predict([str(path)], threshold=args.threshold), 1)[0]
+                names = detections.data.get("class_name") if hasattr(detections, "data") else None
+                for position, corners in enumerate(detections.xyxy):
+                    if names is not None:
+                        name = str(names[position])
+                    else:
+                        name = {0: "person", 32: "sports ball"}.get(int(detections.class_id[position]), "")
+                    category = names_to_category.get(name)
+                    if category in wanted:
+                        found[frame["id"]].append((tuple(float(value) for value in corners), float(detections.confidence[position]), category))
+                print(f"RECO_PROGRESS {number * len(frames) + index} {steps}", flush=True)
+            del model
+
+    boxes = disputed = 0
+    for index, frame in enumerate(frames, start=1):
+        info = frame["mlLabeling"]
+        after_sam = bool(info.get("done"))
+        model_boxes = sam3_labeler.Region(project_root, frame).finish(frame, found[frame["id"]])
+        if after_sam:
+            others = [box for box in frame.get("annotations", []) if box.get("labelRun") != args.run]
+            sam_boxes = [box for box in frame.get("annotations", []) if box.get("labelRun") == args.run]
+            run_boxes = label_vote.vote(sam_boxes, model_boxes, known, generic)
+            info["voted"] = bool(detectors)
+        else:
+            others, run_boxes = frame.get("annotations", []), model_boxes
+        if args.final:
+            run_boxes, cut = sam3_labeler.apply_limits(run_boxes, info.get("limits") or {}, lambda box: str(box["category"]), label_vote.rank)
+            if cut:
+                label_vote.set_flag(frame, "over-limit", True)
+        open_questions = sum(1 for box in run_boxes if box.get("disputed"))
+        label_vote.set_flag(frame, label_vote.FLAG, bool(open_questions))
+        frame["annotations"] = [*others, *run_boxes]
+        info["done"] = info["detector"] = True
+        boxes += len(run_boxes)
+        disputed += open_questions
+        if index % 5 == 0 or index == len(frames):
+            # Cropping rewrites the image: keep project.json close behind it.
+            document["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            atomic_json(project_file(project_root), document)
+    emit(localized(
+        args.language,
+        f"{len(frames)} Bilder, {boxes} Boxen, davon {disputed} strittig.",
+        f"{len(frames)} images, {boxes} boxes, {disputed} of them disputed.",
+    ))
+    print(json.dumps({"images": len(frames), "boxes": boxes, "disputed": disputed}), flush=True)
+
+
 def ml_label_verify(args: argparse.Namespace) -> None:
     """Second check of an ML-labeling run (sam3_labeler.py) with the app-managed VLM: every box
-    of the run is shown to the VLM as a crop with a red rectangle. People get their role
+    of the run is shown to the VLM as a crop with a red rectangle - after a vote of two methods
+    only the disputed ones, where it has the deciding vote (label_vote.py). People get their role
     (player/goalkeeper/referee) confirmed or corrected, spectators and coaches are removed, a
     "ball" that is none is removed. Changed images are flagged for review."""
     import tempfile
+    import label_vote
     import vlm
     from PIL import Image, ImageDraw
     import sam3_labeler
@@ -2762,59 +2880,67 @@ def ml_label_verify(args: argparse.Namespace) -> None:
         # referees or goalkeepers (it still removes spectators, coaches and non-people).
         roles = [role for role in roles if role in chosen]
     frames = [frame for frame in document.get("frames", []) if (frame.get("mlLabeling") or {}).get("run") == args.run and frame["mlLabeling"].get("done") and not frame["mlLabeling"].get("vlm")]
-    jobs = [(frame, box) for frame in frames for box in frame.get("annotations", []) if box.get("source") == "auto" and (box.get("category") in sam3_labeler.PERSON_CATEGORIES or box.get("category") in sam3_labeler.SMALL_CATEGORIES)]
-    if not jobs:
+
+    def of_this_run(frame: dict[str, Any], box: dict[str, Any]) -> bool:
+        """Boxes that were in the project before are never put to the vote."""
+        return box.get("source") == "auto" and box.get("labelRun", None if frame["mlLabeling"].get("existing") else args.run) == args.run
+
+    jobs = [(frame, box) for frame in frames for box in frame.get("annotations", []) if of_this_run(frame, box) and (box.get("disputed") or not frame["mlLabeling"].get("voted")) and (box.get("category") in sam3_labeler.PERSON_CATEGORIES or box.get("category") in sam3_labeler.SMALL_CATEGORIES)]
+    if not jobs and not any(frame["mlLabeling"].get("voted") for frame in frames):
         emit(localized(args.language, "Zweitprüfung: keine Boxen zu prüfen.", "Second check: no boxes to check."))
         print(json.dumps({"checked": 0, "removed": 0, "relabelled": 0}), flush=True)
         return
-    size_gb = registry_model(args.vlm_model, args.language).get("bytes", 0) / 1e9
-    emit(localized(
-        args.language,
-        f"Prüfe den VLM-Server und {args.vlm_model} – beim ersten Mal werden etwa {size_gb:.0f} GB geladen …",
-        f"Checking the VLM server and {args.vlm_model} – the first time about {size_gb:.0f} GB are downloaded …",
-    ))
-    binary, model, mmproj, _coordinates = prepare_vlm(project_root, args.vlm_model, args.language)
-    emit(localized(args.language, f"Starte den lokalen VLM-Server ({args.vlm_model}) …", f"Starting the local VLM server ({args.vlm_model}) …"))
     checked = removed = relabelled = 0
     touched: dict[str, dict[str, int]] = {}
-    entry = registry_model(args.vlm_model, args.language)
-    server_options = {"extra_args": list(entry.get("serverArgs") or []), "start_timeout": float(entry.get("startTimeout") or 300)}
-    if getattr(args, "offload_experts", False):
-        # Graphics card too small for the whole mixture-of-experts model: the experts stay in system
-        # memory (only ~3B parameters are active per token), attention runs on the card.
-        server_options["extra_args"] += ["--cpu-moe"]
-        server_options["start_timeout"] = max(server_options["start_timeout"], 1800.0)
-    with tempfile.TemporaryDirectory(prefix="reco-verify-") as temporary, vlm.LlamaServer(binary, model, mmproj, **server_options) as server:
-        report_vlm_fallback(server)
-        crop_path = Path(temporary) / "crop.jpg"
-        images: dict[str, Any] = {}
-        decisions: dict[str, str | None] = {}
-        for index, (frame, box) in enumerate(jobs, start=1):
-            print(f"RECO_PROGRESS {index} {len(jobs)}", flush=True)
-            if frame["id"] not in images:
-                images.clear()
-                with Image.open(project_root / frame["relativePath"]) as opened:
-                    images[frame["id"]] = opened.convert("RGB")
-            image = images[frame["id"]]
-            x1, y1, x2, y2 = sam3_labeler.verify_crop_box(box, image.width, image.height)
-            crop = image.crop((x1, y1, x2, y2))
-            scale = max(1.0, 336 / max(1, min(crop.size)))
-            if scale > 1:
-                crop = crop.resize((round(crop.width * scale), round(crop.height * scale)))
-            ImageDraw.Draw(crop).rectangle(
-                [(box["x"] - x1) * scale, (box["y"] - y1) * scale, (box["x"] + box["width"] - x1) * scale, (box["y"] + box["height"] - y1) * scale],
-                outline=(255, 0, 0), width=max(2, round(2 * scale)),
-            )
-            crop.save(crop_path, quality=92)
-            try:
-                answer = vlm.parse_json_answer(vlm.ask_image(server.url, crop_path, sam3_labeler.verify_prompt(box["category"], sport, roles), max_tokens=60))
-            except (OSError, ValueError, KeyError) as error:
-                emit(localized(args.language, f"VLM-Antwort unbrauchbar, Box bleibt: {error}", f"Unusable VLM answer, box kept: {error}"))
-                continue
-            checked += 1
-            decisions[box["id"]] = sam3_labeler.verify_decision(box["category"], answer, roles)
-            if index % 10 == 0 or index == len(jobs):
-                emit(localized(args.language, f"Zweitprüfung: {index}/{len(jobs)} Boxen", f"Second check: {index}/{len(jobs)} boxes"))
+    decisions: dict[str, str | None] = {}
+    if jobs:  # after a vote without disputes the VLM is not even started
+        size_gb = registry_model(args.vlm_model, args.language).get("bytes", 0) / 1e9
+        emit(localized(
+            args.language,
+            f"Prüfe den VLM-Server und {args.vlm_model} – beim ersten Mal werden etwa {size_gb:.0f} GB geladen …",
+            f"Checking the VLM server and {args.vlm_model} – the first time about {size_gb:.0f} GB are downloaded …",
+        ))
+        binary, model, mmproj, _coordinates = prepare_vlm(project_root, args.vlm_model, args.language)
+        emit(localized(args.language, f"Starte den lokalen VLM-Server ({args.vlm_model}) …", f"Starting the local VLM server ({args.vlm_model}) …"))
+        entry = registry_model(args.vlm_model, args.language)
+        server_options = {"extra_args": list(entry.get("serverArgs") or []), "start_timeout": float(entry.get("startTimeout") or 300)}
+        if getattr(args, "offload_experts", False):
+            # Graphics card too small for the whole mixture-of-experts model: the experts stay in system
+            # memory (only ~3B parameters are active per token), attention runs on the card.
+            server_options["extra_args"] += ["--cpu-moe"]
+            server_options["start_timeout"] = max(server_options["start_timeout"], 1800.0)
+        with tempfile.TemporaryDirectory(prefix="reco-verify-") as temporary, vlm.LlamaServer(binary, model, mmproj, **server_options) as server:
+            report_vlm_fallback(server)
+            crop_path = Path(temporary) / "crop.jpg"
+            images: dict[str, Any] = {}
+            for index, (frame, box) in enumerate(jobs, start=1):
+                print(f"RECO_PROGRESS {index} {len(jobs)}", flush=True)
+                if frame["id"] not in images:
+                    images.clear()
+                    with Image.open(project_root / frame["relativePath"]) as opened:
+                        images[frame["id"]] = opened.convert("RGB")
+                image = images[frame["id"]]
+                x1, y1, x2, y2 = sam3_labeler.verify_crop_box(box, image.width, image.height)
+                crop = image.crop((x1, y1, x2, y2))
+                scale = max(1.0, 336 / max(1, min(crop.size)))
+                if scale > 1:
+                    crop = crop.resize((round(crop.width * scale), round(crop.height * scale)))
+                ImageDraw.Draw(crop).rectangle(
+                    [(box["x"] - x1) * scale, (box["y"] - y1) * scale, (box["x"] + box["width"] - x1) * scale, (box["y"] + box["height"] - y1) * scale],
+                    outline=(255, 0, 0), width=max(2, round(2 * scale)),
+                )
+                crop.save(crop_path, quality=92)
+                try:
+                    answer = vlm.parse_json_answer(vlm.ask_image(server.url, crop_path, sam3_labeler.verify_prompt(box["category"], sport, roles), max_tokens=60))
+                except (OSError, ValueError, KeyError) as error:
+                    emit(localized(args.language, f"VLM-Antwort unbrauchbar, Box bleibt: {error}", f"Unusable VLM answer, box kept: {error}"))
+                    continue
+                checked += 1
+                if box.get("disputed") and not sam3_labeler.usable_answer(box["category"], answer):
+                    continue  # no vote: the box stays disputed
+                decisions[box["id"]] = sam3_labeler.verify_decision(box["category"], answer, roles)
+                if index % 10 == 0 or index == len(jobs):
+                    emit(localized(args.language, f"Zweitprüfung: {index}/{len(jobs)} Boxen", f"Second check: {index}/{len(jobs)} boxes"))
     for frame in frames:
         kept = []
         stats = touched.setdefault(frame["id"], {"checked": 0, "removed": 0, "relabelled": 0})
@@ -2824,7 +2950,15 @@ def ml_label_verify(args: argparse.Namespace) -> None:
                 continue
             stats["checked"] += 1
             decision = decisions[box["id"]]
-            if decision is None:
+            if box.get("disputed"):
+                before = box["category"]
+                settled = label_vote.settle(box, decision)
+                if settled is None:
+                    stats["removed"] += 1
+                    continue
+                box = settled
+                decision, box["category"] = box["category"], before
+            elif decision is None:
                 stats["removed"] += 1
                 continue
             if decision != box["category"]:
@@ -2845,9 +2979,9 @@ def ml_label_verify(args: argparse.Namespace) -> None:
                 for box in relabelled_here[:surplus]:
                     box["category"] = box.pop("previousCategory")
                     stats["relabelled"] -= 1
-            run_boxes = [box for box in kept if box.get("id") in decisions]
-            other_boxes = [box for box in kept if box.get("id") not in decisions]
-            run_boxes, cut = sam3_labeler.apply_limits(run_boxes, limits, lambda box: str(box.get("category")), lambda box: float(box.get("confidence") or 0))
+            run_boxes = [box for box in kept if of_this_run(frame, box)]
+            other_boxes = [box for box in kept if not of_this_run(frame, box)]
+            run_boxes, cut = sam3_labeler.apply_limits(run_boxes, limits, lambda box: str(box.get("category")), label_vote.rank)
             kept = [*other_boxes, *run_boxes]
             if cut:
                 stats["removed"] += cut
@@ -2856,8 +2990,11 @@ def ml_label_verify(args: argparse.Namespace) -> None:
             box.pop("previousCategory", None)
         frame["annotations"] = kept
         frame["mlLabeling"]["vlm"] = {"model": args.vlm_model, **stats}
-        if stats["removed"] or stats["relabelled"]:
-            frame["reviewFlags"] = [*[flag for flag in frame.get("reviewFlags", []) if flag != "vlm-issue"], "vlm-issue"]
+        if frame["mlLabeling"].get("voted"):
+            # Settled by majority: only what is still open needs a closer look.
+            label_vote.set_flag(frame, label_vote.FLAG, any(box.get("disputed") for box in kept))
+        elif stats["removed"] or stats["relabelled"]:
+            label_vote.set_flag(frame, "vlm-issue", True)
         removed += stats["removed"]
         relabelled += stats["relabelled"]
     document["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -6540,6 +6677,18 @@ def build_parser() -> argparse.ArgumentParser:
     consistency_parser.add_argument("--tier", choices=["auto", "strong", "medium", "weak"], default="auto")
     consistency_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
     consistency_parser.set_defaults(func=consistency_check)
+    detect_parser = commands.add_parser("ml-label-detect")
+    detect_parser.add_argument("--project", required=True)
+    detect_parser.add_argument("--run", required=True)
+    detect_parser.add_argument("--model", default="nano")
+    detect_parser.add_argument("--categories", required=True, help="the classes chosen for this run, comma separated")
+    detect_parser.add_argument("--threshold", type=float, default=0.25)
+    detect_parser.add_argument("--tier", default="auto")
+    detect_parser.add_argument("--teacher", default="auto")
+    detect_parser.add_argument("--final", action="store_true", help="no VLM follows: apply the squad limits now")
+    detect_parser.add_argument("--language", default="de")
+    detect_parser.set_defaults(func=ml_label_detect)
+
     verify_parser = commands.add_parser("ml-label-verify")
     verify_parser.add_argument("--project", required=True)
     verify_parser.add_argument("--run", required=True)

@@ -92,6 +92,7 @@ class JobTestCase(unittest.TestCase):
         local_worker.CANCEL_REQUESTED.set()
         local_worker.terminate_active_processes()
         wait_until(lambda: not local_worker.JOBS.has_pending(), 10)
+        local_worker.CANCEL_REQUESTED.clear()  # shared by every loaded copy of the worker
         self.patch.stop()
         local_worker.STATE.update(language="de", busy=False, operation="idle", stage=None)
         self.temporary.cleanup()

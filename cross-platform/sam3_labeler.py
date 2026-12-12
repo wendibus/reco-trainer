@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
 import sys
@@ -32,6 +33,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+import label_vote  # standard library only: majority vote between the methods
 
 # "accurate" is the largest model that runs comfortably on a laptop: SAM 3.1 unquantized (~0.9B
 # parameters, 3.5 GB). "fast" is the 5-bit SAM 3 (0.7 GB). PyTorch has only facebook/sam3.
@@ -483,6 +486,15 @@ def verify_prompt(category: str, sport: str, roles: list[str]) -> str:
     )
 
 
+def usable_answer(category: str, answer: Any) -> bool:
+    """Did the VLM really vote? A deciding vote needs a clear answer, not a missing or invented one."""
+    if not isinstance(answer, dict):
+        return False
+    if category in PERSON_CATEGORIES:
+        return str(answer.get("role", "")).strip().lower() in PERSON_ROLES
+    return str(answer.get("is_ball")).strip().lower() in {"true", "false"}
+
+
 def verify_decision(category: str, answer: Any, roles: list[str]) -> str | None:
     """What to do with a box after the VLM answered: the (possibly new) category, None to remove
     it, or the old category when the answer is unusable (the VLM never removes on doubt)."""
@@ -514,48 +526,100 @@ def run_frames(document: dict[str, Any], run: str) -> list[dict[str, Any]]:
     return [frame for frame in document.get("frames", []) if (frame.get("mlLabeling") or {}).get("run") == run and not frame["mlLabeling"].get("done")]
 
 
+def on_field(detections: list[tuple[Box, float, str]], outline: list[tuple[float, float]], margin: float) -> list[tuple[Box, float, str]]:
+    """Drops people whose feet are outside the project's field outline (with a small margin for a
+    foot on the line). Balls may be in the air anywhere, so they always stay."""
+    def near(x: float, y: float) -> bool:
+        if inside_polygon(x, y, outline):
+            return True
+        for (ax, ay), (bx, by) in zip(outline, [*outline[1:], outline[0]]):
+            length = (bx - ax) ** 2 + (by - ay) ** 2
+            share = 0.0 if length == 0 else max(0.0, min(1.0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / length))
+            if math.hypot(x - ax - share * (bx - ax), y - ay - share * (by - ay)) <= margin:
+                return True
+        return False
+    return [item for item in detections if item[2] not in PERSON_CATEGORIES or near((item[0][0] + item[0][2]) / 2, item[0][3])]
+
+
+class Region:
+    """The searched part of one image: its pixels, where it lies, and the drawn area inside it."""
+
+    def __init__(self, project_root: Path, frame: dict[str, Any]) -> None:
+        from PIL import Image, ImageDraw
+
+        info = frame["mlLabeling"]
+        self.path = project_root / frame["relativePath"]
+        with Image.open(self.path) as opened:
+            image = opened.convert("RGB")
+        self.image_size = image.size
+        # A finished crop is already the searched area (grey outside a free-form one).
+        cropped = bool(info.get("crop") and info.get("done"))
+        polygon = None if cropped else clean_polygon(info.get("polygon"), image.width, image.height)
+        if polygon:
+            self.box = polygon_bounds(polygon, image.width, image.height)
+        else:
+            self.box = clamp_region(None if cropped else info.get("region"), image.width, image.height)
+        x, y, w, h = self.box
+        self.whole = (x, y, w, h) == (0, 0, image.width, image.height) and not polygon
+        self.image = image if self.whole else image.crop((x, y, x + w, y + h))
+        self.polygon = [(px - x, py - y) for px, py in polygon] if polygon else None
+        if self.polygon:
+            # Outside the free-form area the models see plain grey, so they find nothing there.
+            mask = Image.new("L", self.image.size, 0)
+            ImageDraw.Draw(mask).polygon(self.polygon, fill=255)
+            self.image = Image.composite(self.image, Image.new("RGB", self.image.size, MASK_GRAY), mask)
+
+    def finish(self, frame: dict[str, Any], detections: list[tuple[Box, float, str]]) -> list[dict[str, Any]]:
+        """Filters detections (in region coordinates) and returns them as boxes of the stored image;
+        stores the cut-out when the run asks for it and that has not happened yet."""
+        info = frame["mlLabeling"]
+        x, y, w, h = self.box
+        if self.polygon:
+            detections = keep_inside(detections, self.polygon)
+        detections, dropped = plausible(detections, w, h)
+        info["implausible"] = int(info.get("implausible") or 0) + dropped
+        outline = info.get("outline")
+        if outline:
+            width, height = self.image_size
+            points = [(float(px) * width - x, float(py) * height - y) for px, py in outline]
+            detections = on_field(detections, points, 0.005 * math.hypot(width, height))
+        if info.get("crop") and not info.get("done"):
+            self.image.save(self.path, quality=95)
+            frame["width"], frame["height"] = w, h
+            offset, limit = (0.0, 0.0), (float(w), float(h))
+            info["region"] = [x, y, w, h]
+        else:
+            offset, limit = (float(x), float(y)), (float(self.image_size[0]), float(self.image_size[1]))
+            if not info.get("crop"):
+                info["region"] = [x, y, w, h]
+        boxes = [{**box, "labelRun": info.get("run")} for box in to_annotations(detections, offset, limit)]
+        return new_boxes(frame, boxes)
+
+
+def new_boxes(frame: dict[str, Any], boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """An image that was in the project before keeps its boxes: only classes it does not have yet are
+    added, and nothing on top of a person or ball that is already marked."""
+    info = frame["mlLabeling"]
+    if not info.get("existing"):
+        return boxes
+    before = [box for box in frame.get("annotations", []) if box.get("labelRun") != info.get("run")]
+    present = {box.get("category") for box in before}
+    taken = {index for index, _other in label_vote.match(boxes, before)}
+    return [box for index, box in enumerate(boxes) if box["category"] not in present and index not in taken]
+
+
 def label_frame(model: Any, project_root: Path, frame: dict[str, Any], prompts: dict[str, list[str]], threshold: dict[str, float] | float, tile_all: bool = False) -> int:
     """Crop (if asked) and label one frame in place. Returns the number of boxes added."""
-    from PIL import Image
-
-    from PIL import ImageDraw
-
     info = frame["mlLabeling"]
-    path = project_root / frame["relativePath"]
-    with Image.open(path) as opened:
-        image = opened.convert("RGB")
-    polygon = clean_polygon(info.get("polygon"), image.width, image.height)
-    if polygon:
-        x, y, w, h = polygon_bounds(polygon, image.width, image.height)
-    else:
-        x, y, w, h = clamp_region(info.get("region"), image.width, image.height)
-    region = image.crop((x, y, x + w, y + h))
-    local = [(px - x, py - y) for px, py in polygon] if polygon else None
-    if local:
-        # Outside the free-form area SAM 3 sees plain grey, so it finds nothing there.
-        mask = Image.new("L", region.size, 0)
-        ImageDraw.Draw(mask).polygon(local, fill=255)
-        region = Image.composite(region, Image.new("RGB", region.size, MASK_GRAY), mask)
-    detections = detect_region(model, region, prompts, threshold, tile_all)
-    if local:
-        detections = keep_inside(detections, local)
-    detections, dropped = plausible(detections, w, h)
-    info["implausible"] = dropped
+    region = Region(project_root, frame)
+    added = region.finish(frame, detect_region(model, region.image, prompts, threshold, tile_all))
     limits = info.get("limits") or {}
-    if limits:
-        detections, cut = apply_limits(detections, limits, lambda item: item[2], lambda item: item[1])
+    if limits and not info.get("vote"):  # with a vote the limits wait until all methods were heard
+        added, cut = apply_limits(added, limits, lambda box: box["category"], lambda box: box["confidence"])
         info["overLimit"] = cut
         if cut:
-            frame["reviewFlags"] = [*[flag for flag in frame.get("reviewFlags", []) if flag != "over-limit"], "over-limit"]
-    if info.get("crop"):
-        region.save(path, quality=95)
-        frame["width"], frame["height"] = w, h
-        offset, limit = (0.0, 0.0), (float(w), float(h))
-    else:
-        offset, limit = (float(x), float(y)), (float(image.width), float(image.height))
-    added = to_annotations(detections, offset, limit)
+            label_vote.set_flag(frame, "over-limit", True)
     frame["annotations"] = [*frame.get("annotations", []), *added]
-    info["region"] = [x, y, w, h]
     info["done"] = True
     return len(added)
 
@@ -592,7 +656,8 @@ def label(args: argparse.Namespace) -> int:
     total, boxes, started = len(frames), 0, time.time()
     for index, frame in enumerate(frames, start=1):
         boxes += label_frame(model, project_root, frame, prompts, threshold, tile_all)
-        frame["reviewStatus"] = "candidate"
+        if not frame["mlLabeling"].get("existing"):
+            frame["reviewStatus"] = "candidate"
         if index % SAVE_EVERY == 0 or index == total:
             document["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             atomic_json(project_path, document)

@@ -1,0 +1,113 @@
+"""Majority vote between the labeling methods: SAM 3, the project's own detector and the VLM (Qwen).
+
+SAM 3 and the detector search independently. A box both find has two of three votes and is accepted.
+A box only one of them finds is disputed: the VLM looks at it and decides. A detector that never
+learned a class abstains there, which is no vote against. Without the VLM a disputed box stays, and
+its image is flagged for review. Standard library only.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+PERSONS = {"player", "goalkeeper", "referee"}
+BALLS = {"ball", "puck"}
+PERSON_IOU = 0.5
+OTHER_IOU = 0.4
+FLAG = "ensemble-disagreement"  # the review flag the app already shows as "models disagree"
+
+
+def group(category: str) -> str:
+    return "person" if category in PERSONS else "ball" if category in BALLS else category
+
+
+def iou(a: dict[str, Any], b: dict[str, Any]) -> float:
+    width = min(a["x"] + a["width"], b["x"] + b["width"]) - max(a["x"], b["x"])
+    height = min(a["y"] + a["height"], b["y"] + b["height"]) - max(a["y"], b["y"])
+    if width <= 0 or height <= 0:
+        return 0.0
+    shared = width * height
+    return shared / (a["width"] * a["height"] + b["width"] * b["height"] - shared)
+
+
+def similarity(a: dict[str, Any], b: dict[str, Any]) -> float:
+    """0 when the boxes are different objects, else how well they match (up to 1)."""
+    kind = group(a["category"])
+    if kind != group(b["category"]):
+        return 0.0
+    overlap = iou(a, b)
+    if kind == "ball":
+        # A ball is a few pixels wide: two good boxes may hardly overlap, so the distance decides.
+        distance = math.hypot(a["x"] + a["width"] / 2 - b["x"] - b["width"] / 2, a["y"] + a["height"] / 2 - b["y"] - b["height"] / 2)
+        reach = max(a["width"], a["height"], b["width"], b["height"])
+        return max(overlap, 1 - distance / reach) if distance < reach else 0.0
+    return overlap if overlap >= (PERSON_IOU if kind == "person" else OTHER_IOU) else 0.0
+
+
+def match(first: list[dict[str, Any]], second: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    """Pairs (index in first, index in second) of the same object, best matches first, each box once."""
+    scored = sorted(((similarity(a, b), i, j) for i, a in enumerate(first) for j, b in enumerate(second)), key=lambda item: -item[0])
+    used_first: set[int] = set()
+    used_second: set[int] = set()
+    pairs = []
+    for score, i, j in scored:
+        if score <= 0:
+            break
+        if i not in used_first and j not in used_second:
+            used_first.add(i)
+            used_second.add(j)
+            pairs.append((i, j))
+    return pairs
+
+
+def vote(sam: list[dict[str, Any]], model: list[dict[str, Any]], known: set[str], generic: set[str]) -> list[dict[str, Any]]:
+    """The boxes of both methods as one list, each with "votes" and, when they disagree, "disputed".
+
+    known:   classes the detector can find; for all others it abstains.
+    generic: classes it only knows in general (the base model's "person" as "player"): it confirms
+             that somebody is there, but has no opinion on the role.
+    """
+    pairs = dict(match(sam, model))
+    result = []
+    for index, box in enumerate(sam):
+        partner = model[pairs[index]] if index in pairs else None
+        box = {**box, "votes": {"sam3": True}}
+        if partner is not None:
+            box["votes"]["model"] = True
+            if partner["category"] != box["category"] and partner["category"] not in generic:
+                box["disputed"] = "role"
+        elif box["category"] in known or (group(box["category"]) == "person" and "player" in generic):
+            box["votes"]["model"] = False
+            box["disputed"] = "found-by-one"
+        result.append(box)
+    matched = set(pairs.values())
+    result += [{**box, "votes": {"sam3": False, "model": True}, "disputed": "found-by-one"} for index, box in enumerate(model) if index not in matched]
+    return result
+
+
+def settle(box: dict[str, Any], decision: str | None) -> dict[str, Any] | None:
+    """A disputed box after the VLM's vote (its class, or None for "not there"): the box, or None to
+    remove it. Two methods that both found the person outvote a VLM that sees nobody on the field."""
+    reason = box.get("disputed")
+    settled = {key: value for key, value in box.items() if key != "disputed"}
+    settled["votes"] = {**(box.get("votes") or {}), "vlm": decision is not None}
+    if decision is None:
+        return settled if reason == "role" else None
+    settled["category"] = decision
+    return settled
+
+
+def rank(box: dict[str, Any]) -> tuple[int, float]:
+    """For squad limits: agreed boxes before disputed ones, then by confidence."""
+    return sum(1 for value in (box.get("votes") or {}).values() if value), float(box.get("confidence") or 0)
+
+
+def set_flag(frame: dict[str, Any], flag: str, on: bool) -> None:
+    flags = [item for item in frame.get("reviewFlags", []) if item != flag]
+    if on:
+        flags.append(flag)
+    if flags:
+        frame["reviewFlags"] = flags
+    else:
+        frame.pop("reviewFlags", None)

@@ -1650,14 +1650,46 @@ def ml_labeling_preview(index: object, position: object) -> Path:
     return generated[0]
 
 
+def restore_ml_mark(frame: dict) -> None:
+    """Takes back this run's mark on an image that was in the project before."""
+    previous = (frame.pop("mlLabeling", None) or {}).get("previous")
+    if previous:
+        frame["mlLabeling"] = previous
+
+
+def mark_existing_frames(project: dict, run: str, categories: list[str], scope: str, info: dict) -> int:
+    """Puts images of the project into a labeling run. Skipped: images the user confirmed as empty and
+    those that already have every chosen class. Returns how many images take part."""
+    count = 0
+    for frame in project.get("frames", []):
+        annotations = frame.get("annotations") or []
+        if frame.get("emptyConfirmed") or (scope == "unlabelled" and annotations) or (scope == "candidates" and frame.get("reviewStatus") != "candidate"):
+            continue
+        if set(categories) <= {annotation.get("category") for annotation in annotations}:
+            continue
+        outline = (field_geometry.geometry_for(project, field_geometry.video_key(frame)) or {}).get("corners") or []
+        previous = {key: value for key, value in (frame.get("mlLabeling") or {}).items() if key != "previous"}
+        frame["mlLabeling"] = {
+            **info, "run": run, "existing": True, "region": None, "crop": False,
+            **({"outline": outline} if len(outline) >= 4 else {}), **({"previous": previous} if previous else {}),
+        }
+        count += 1
+    return count
+
+
 def drop_unfinished_ml_frames(root: Path, run: str, prefix: str) -> int:
-    """After a cancel or an error: keep what SAM 3 has finished, remove the rest of this run."""
+    """After a cancel or an error: keep what is finished, remove the rest of this run. Images that were
+    in the project before the run are the user's: they only lose the mark of this run."""
     project = load_project(root)
     kept = 0
     if project is not None:
         frames = []
         for frame in project.get("frames", []):
             info = frame.get("mlLabeling") or {}
+            if info.get("run") == run and not info.get("done") and info.get("existing"):
+                restore_ml_mark(frame)
+                frames.append(frame)
+                continue
             if info.get("run") == run and not info.get("done"):
                 (root / frame["relativePath"]).unlink(missing_ok=True)
                 continue
@@ -1720,11 +1752,18 @@ def ml_labeling_job(payload: dict) -> None:
         project = STATE.project
         if root is None or project is None:
             raise RuntimeError(localized("Zuerst ein Trainingsprojekt öffnen.", "Open a training project first.", "Primero abre un proyecto de entrenamiento.", "Ouvrez d’abord un projet d’entraînement."))
-        indices = payload.get("videos") if isinstance(payload.get("videos"), list) and payload.get("videos") else [payload.get("video", 0)]
+        # "project": label images that are already there; otherwise new ones from the chosen videos.
+        existing = payload.get("source") == "project"
         chosen = []
-        for index in dict.fromkeys(indices):
-            chosen.append(ml_labeling_video(index))
-        video, duration, width, height = chosen[0]
+        width = height = 0
+        if not existing:
+            indices = payload.get("videos") if isinstance(payload.get("videos"), list) and payload.get("videos") else [payload.get("video", 0)]
+            for index in dict.fromkeys(indices):
+                chosen.append(ml_labeling_video(index))
+            _video, _duration, width, height = chosen[0]
+        methods = [name for name in ("sam3", "model") if name in (payload.get("methods") or ["sam3"])]
+        if not methods:
+            raise RuntimeError(localized("Mindestens SAM 3 oder das eigene Modell auswählen.", "Select SAM 3 or your own model, at least one.", "Selecciona al menos SAM 3 o tu propio modelo.", "Sélectionnez au moins SAM 3 ou votre propre modèle."))
         sport = str(project.get("sport") or "basketball")
         allowed = SPORT_CATEGORIES.get(sport, SPORT_CATEGORIES["basketball"])
         categories = [str(item) for item in payload.get("categories") or [] if str(item) in allowed]
@@ -1732,7 +1771,7 @@ def ml_labeling_job(payload: dict) -> None:
             raise RuntimeError(localized("Mindestens eine Klasse auswählen.", "Select at least one class.", "Selecciona al menos una clase.", "Sélectionnez au moins une classe."))
         prompts_in = payload.get("prompts") if isinstance(payload.get("prompts"), dict) else {}
         prompts = {category: [str(text).strip()[:80] for text in (prompts_in.get(category) or []) if str(text).strip()][:4] for category in categories}
-        polygon = sam3_labeler.clean_polygon(payload.get("polygon"), width, height)
+        polygon = None if existing else sam3_labeler.clean_polygon(payload.get("polygon"), width, height)
         region_in = payload.get("region") or {}
 
         def polygon_for(info: tuple) -> list[tuple[float, float]] | None:
@@ -1766,108 +1805,143 @@ def ml_labeling_job(payload: dict) -> None:
         limits = sam3_labeler.clean_limits(payload.get("limits"), categories) if payload.get("fullField") else {}
         vlm_check = bool(payload.get("vlmCheck"))
         vlm_model = payload.get("vlmModel") if payload.get("vlmModel") in sam3_labeler.VLM_MODELS else sam3_labeler.VLM_MODELS[0]
-        steps = 4 if vlm_check else 3
+        steps = ("sam3" in methods) * 2 + ("model" in methods) + (not existing) + vlm_check
+        step = 0
+
+        def next_stage(german: str, english: str, spanish: str, french: str, **values) -> None:
+            nonlocal step
+            step += 1
+            STATE.update(**{"progress": 0.0, "detail": None, "stage": {"index": step, "count": steps, "label": localized(german, english, spanish, french)}, **values})
+
         ml_python = venv_python_path(ml_venv(root))
-        if vlm_check and not ml_python.is_file():
+        if (vlm_check or "model" in methods) and not ml_python.is_file():
             raise RuntimeError(localized(
-                "Für die Zweitprüfung zuerst „ML einrichten“ anklicken.", "For the second check, click “Set up ML” first.",
-                "Para la segunda revisión, pulsa primero «Configurar ML».", "Pour la seconde vérification, cliquez d’abord sur « Configurer le ML ».",
+                "Für das eigene Modell und die Prüfung mit Qwen zuerst „ML einrichten“ anklicken.", "For your own model and the check with Qwen, click “Set up ML” first.",
+                "Para tu propio modelo y la revisión con Qwen, pulsa primero «Configurar ML».", "Pour votre propre modèle et la vérification avec Qwen, cliquez d’abord sur « Configurer le ML ».",
             ))
         if payload.get("licenseAccepted") is True:
             remember_sam3_license()
-        if not sam3_license_accepted():
+        if "sam3" in methods and not sam3_license_accepted():
             raise RuntimeError(localized(
                 "Für SAM 3 zuerst der SAM License von Meta zustimmen.", "Accept Meta’s SAM License first to use SAM 3.",
                 "Acepta primero la SAM License de Meta para usar SAM 3.", "Acceptez d’abord la SAM License de Meta pour utiliser SAM 3.",
             ))
 
-        STATE.update(operation="ml-labeling", busy=True, progress=0.0, error=None, log=[], detail=None,
-                     stage={"index": 1, "count": steps, "label": localized("SAM 3 vorbereiten", "Prepare SAM 3", "Preparar SAM 3", "Préparer SAM 3")},
-                     message=localized("Prüfe SAM 3 …", "Checking SAM 3 …", "Comprobando SAM 3 …", "Vérification de SAM 3 …"))
-        python = ensure_sam3(root)
-        raise_if_cancelled()
+        STATE.update(operation="ml-labeling", busy=True, progress=0.0, error=None, log=[], detail=None, stage=None,
+                     message=localized("Labeling wird vorbereitet …", "Preparing labeling …", "Preparando el etiquetado …", "Préparation de l’annotation …"))
+        python = None
+        if "sam3" in methods:
+            next_stage("SAM 3 vorbereiten", "Prepare SAM 3", "Preparar SAM 3", "Préparer SAM 3",
+                       message=localized("Prüfe SAM 3 …", "Checking SAM 3 …", "Comprobando SAM 3 …", "Vérification de SAM 3 …"))
+            python = ensure_sam3(root)
+            raise_if_cancelled()
 
         backup_project(root, "ml-labeling")
-        ffmpeg, apple_extractor = ml_labeling_extractors(root)
-        frames_dir = root / "frames"
-        frames_dir.mkdir(parents=True, exist_ok=True)
         prefix = f"ml-*-{run}"
-        plan = ml_labeling_plan(chosen, count, test_images(count) if payload.get("autoTest", True) else 0)
-        total_images = sum(item["count"] for item in plan)
-        started = time.time()
-        STATE.update(progress=0.0, stage={"index": 2, "count": steps, "label": localized("Bilder extrahieren", "Extract images", "Extraer imágenes", "Extraire les images")},
-                     message=localized(f"Extrahiere {total_images} Bilder …", f"Extracting {total_images} images …", f"Extrayendo {total_images} imágenes …", f"Extraction de {total_images} images …"))
+        run_info = {
+            "methods": methods, "limits": limits, "vote": len(methods) == 2,
+            **({"model": sam3_labeler.model_id(quality=quality)} if "sam3" in methods else {}),
+        }
         new_frames: list[dict] = []
-        done_before = 0
-        for item in plan:
-            item_video, item_duration, item_width, item_height = item["video"]
-            x, y, w, h = item["region"] = region_for(item["video"])
-            item_polygon = polygon_for(item["video"])
-            video_id = hashlib.sha256(str(item_video).encode("utf-8")).hexdigest()[:12]
-            item_prefix = f"ml-{video_id}-{run}-{item['role']}"
+        if not existing:
+            ffmpeg, apple_extractor = ml_labeling_extractors(root)
+            frames_dir = root / "frames"
+            frames_dir.mkdir(parents=True, exist_ok=True)
+            plan = ml_labeling_plan(chosen, count, test_images(count) if payload.get("autoTest", True) else 0)
+            total_images = sum(item["count"] for item in plan)
+            started = time.time()
+            next_stage("Bilder extrahieren", "Extract images", "Extraer imágenes", "Extraire les images",
+                       message=localized(f"Extrahiere {total_images} Bilder …", f"Extracting {total_images} images …", f"Extrayendo {total_images} imágenes …", f"Extraction de {total_images} images …"))
+            done_before = 0
+            for item in plan:
+                item_video, item_duration, item_width, item_height = item["video"]
+                x, y, w, h = item["region"] = region_for(item["video"])
+                item_polygon = polygon_for(item["video"])
+                video_id = hashlib.sha256(str(item_video).encode("utf-8")).hexdigest()[:12]
+                item_prefix = f"ml-{video_id}-{run}-{item['role']}"
 
-            def report(written: int, done_before=done_before, item_video=item_video) -> None:
-                STATE.update(progress=min(0.99, (done_before + written) / max(total_images, 1)), detail={"phase": "extract", "videoIndex": 1, "videoCount": 1, "videoName": item_video.name, "framesDone": done_before + written, "framesTarget": total_images, "startedAt": started})
+                def report(written: int, done_before=done_before, item_video=item_video) -> None:
+                    STATE.update(progress=min(0.99, (done_before + written) / max(total_images, 1)), detail={"phase": "extract", "videoIndex": 1, "videoCount": 1, "videoName": item_video.name, "framesDone": done_before + written, "framesTarget": total_images, "startedAt": started})
 
-            section = item.get("section")
-            generated, rate, out_width, out_height = extract_frames_for_video(
-                item_video, item_duration, item_width, item_height, item["count"], frames_dir, item_prefix, ffmpeg, apple_extractor,
-                localized("Bildextraktion fehlgeschlagen", "Image extraction failed", "La extracción de imágenes falló", "L’extraction des images a échoué"),
-                on_frames=report, section=section,
-            )
-            raise_if_cancelled()
-            done_before += len(generated)
-            offset = section[0] if section else 0.0
-            if crop:
-                # The cut-out is its own camera view: own video key, so a field outline of the
-                # whole video is never applied to it.
-                shape = ";".join(f"{px:.0f},{py:.0f}" for px, py in item_polygon) if item_polygon else ""
-                frame_video_id = hashlib.sha256(f"{item_video}|{x},{y},{w},{h}|{shape}".encode("utf-8")).hexdigest()[:12]
-                frame_video_name = f"{item_video.name} · {w}×{h}+{x}+{y}" + (f" · poly{len(polygon)}" if polygon else "")
-            else:
-                frame_video_id, frame_video_name = video_id, item_video.name
-            for index, path in enumerate(generated, start=1):
-                frame = {
-                    "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"ml-labeling:{run}:{item['role']}:{video_id}:{index}")),
-                    "relativePath": f"frames/{path.name}", "videoID": frame_video_id, "videoName": frame_video_name,
-                    "timestamp": min(offset + (index - 1) / rate, item_duration), "width": out_width, "height": out_height,
-                    "annotations": [], "reviewStatus": "candidate",
-                    "mlLabeling": {"run": run, "region": [x, y, w, h], "polygon": [[round(px, 1), round(py, 1)] for px, py in item_polygon] if item_polygon else None, "crop": crop, "model": sam3_labeler.model_id(quality=quality), "video": item_video.name, "role": item["role"], "limits": limits},
-                }
-                if item["role"] == "test":
-                    # Independent test: never trained on, the source of a benchmark ground truth.
-                    frame["heldOut"] = True
-                new_frames.append(frame)
-        if not new_frames:
-            raise RuntimeError(localized("Aus den Videos ließen sich keine Bilder lesen.", "No images could be read from the videos.", "No se pudieron leer imágenes de los vídeos.", "Aucune image n’a pu être lue dans les vidéos."))
+                section = item.get("section")
+                generated, rate, out_width, out_height = extract_frames_for_video(
+                    item_video, item_duration, item_width, item_height, item["count"], frames_dir, item_prefix, ffmpeg, apple_extractor,
+                    localized("Bildextraktion fehlgeschlagen", "Image extraction failed", "La extracción de imágenes falló", "L’extraction des images a échoué"),
+                    on_frames=report, section=section,
+                )
+                raise_if_cancelled()
+                done_before += len(generated)
+                offset = section[0] if section else 0.0
+                if crop:
+                    # The cut-out is its own camera view: own video key, so a field outline of the
+                    # whole video is never applied to it.
+                    shape = ";".join(f"{px:.0f},{py:.0f}" for px, py in item_polygon) if item_polygon else ""
+                    frame_video_id = hashlib.sha256(f"{item_video}|{x},{y},{w},{h}|{shape}".encode("utf-8")).hexdigest()[:12]
+                    frame_video_name = f"{item_video.name} · {w}×{h}+{x}+{y}" + (f" · poly{len(polygon)}" if polygon else "")
+                else:
+                    frame_video_id, frame_video_name = video_id, item_video.name
+                for index, path in enumerate(generated, start=1):
+                    frame = {
+                        "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"ml-labeling:{run}:{item['role']}:{video_id}:{index}")),
+                        "relativePath": f"frames/{path.name}", "videoID": frame_video_id, "videoName": frame_video_name,
+                        "timestamp": min(offset + (index - 1) / rate, item_duration), "width": out_width, "height": out_height,
+                        "annotations": [], "reviewStatus": "candidate",
+                        "mlLabeling": {"run": run, "region": [x, y, w, h], "polygon": [[round(px, 1), round(py, 1)] for px, py in item_polygon] if item_polygon else None, "crop": crop, "video": item_video.name, "role": item["role"], **run_info},
+                    }
+                    if item["role"] == "test":
+                        # Independent test: never trained on, the source of a benchmark ground truth.
+                        frame["heldOut"] = True
+                    new_frames.append(frame)
+            if not new_frames:
+                raise RuntimeError(localized("Aus den Videos ließen sich keine Bilder lesen.", "No images could be read from the videos.", "No se pudieron leer imágenes de los vídeos.", "Aucune image n’a pu être lue dans les vidéos."))
         project = load_project(root) or project
-        project["frames"] = [*project.get("frames", []), *new_frames]
+        if existing:
+            images = mark_existing_frames(project, run, categories, str(payload.get("scope") or "all"), run_info)
+            if not images:
+                raise RuntimeError(localized(
+                    "Kein Bild braucht diese Klassen: Sie sind überall schon markiert oder das Bild ist als leer bestätigt.",
+                    "No image needs these classes: they are already marked everywhere, or the image is confirmed as empty.",
+                    "Ninguna imagen necesita estas clases: ya están marcadas o la imagen está confirmada como vacía.",
+                    "Aucune image n’a besoin de ces classes : elles sont déjà annotées ou l’image est confirmée vide.",
+                ))
+        else:
+            images = len(new_frames)
+            project["frames"] = [*project.get("frames", []), *new_frames]
         project["updatedAt"] = utc_now()
         atomic_json(root / "project.json", project)
-        STATE.update(project=project, detail=None, progress=0.0,
-                     stage={"index": 3, "count": steps, "label": localized("SAM 3 markiert", "SAM 3 labels", "SAM 3 etiqueta", "SAM 3 annote")})
+        STATE.update(project=project)
 
-        result = run_logged([
-            str(python), str(SAM3_LABELER), "label", "--project", str(root), "--run", run,
-            "--categories", ",".join(categories), "--prompts", json.dumps(prompts, ensure_ascii=False),
-            "--threshold", f"{threshold:.2f}", "--thresholds", json.dumps(thresholds), "--quality", quality,
-            *(["--tile-all"] if tile_all else []), "--language", STATE.language,
-        ]) or {}
-        images, boxes = int(result.get("images", len(new_frames))), int(result.get("boxes", 0))
+        if "sam3" in methods:
+            next_stage("SAM 3 markiert", "SAM 3 labels", "SAM 3 etiqueta", "SAM 3 annote")
+            run_logged([
+                str(python), str(SAM3_LABELER), "label", "--project", str(root), "--run", run,
+                "--categories", ",".join(categories), "--prompts", json.dumps(prompts, ensure_ascii=False),
+                "--threshold", f"{threshold:.2f}", "--thresholds", json.dumps(thresholds), "--quality", quality,
+                *(["--tile-all"] if tile_all else []), "--language", STATE.language,
+            ])
+            raise_if_cancelled()
+        if "model" in methods:
+            next_stage("Eigenes Modell markiert", "Your model labels", "Tu modelo etiqueta", "Votre modèle annote")
+            size = payload.get("model") if payload.get("model") in {"nano", "small", "medium", "large"} else "nano"
+            teacher = payload.get("teacher") if payload.get("teacher") in {"nano", "small", "medium", "large"} else "auto"
+            run_logged([
+                str(ml_python), str(find_ml_worker()), "ml-label-detect", "--project", str(root), "--run", run,
+                "--model", size, "--categories", ",".join(categories), "--tier", tier_argument(payload), "--teacher", teacher,
+                *([] if vlm_check else ["--final"]), "--language", STATE.language,
+            ])
+            raise_if_cancelled()
         tests = sum(1 for frame in new_frames if frame.get("heldOut"))
         verified = None
         if vlm_check:
-            raise_if_cancelled()
-            STATE.update(progress=0.0, stage={"index": 4, "count": steps, "label": localized("Zweitprüfung (Qwen)", "Second check (Qwen)", "Segunda revisión (Qwen)", "Seconde vérification (Qwen)")})
+            next_stage("Qwen entscheidet", "Qwen decides", "Qwen decide", "Qwen décide")
             verified = run_logged([str(ml_python), str(find_ml_worker()), "ml-label-verify", "--project", str(root), "--run", run, "--vlm-model", vlm_model, "--categories", ",".join(categories), *(["--offload-experts"] if vlm_needs_offload(vlm_model) else []), "--language", STATE.language]) or {}
         project = load_project(root)
-        if verified:
-            boxes -= int(verified.get("removed", 0))
+        boxes = sum(1 for frame in project.get("frames", []) if (frame.get("mlLabeling") or {}).get("run") == run for box in frame.get("annotations", []) if box.get("labelRun") == run)
         STATE.update(project=project, operation="ready", busy=False, progress=1.0, detail=None, message=localized(
-            f"ML-Labeling fertig: {images} Bilder mit {boxes} Boxen stehen zur Prüfung bereit"
+            f"Labeling fertig: {images} Bilder mit {boxes} Boxen stehen zur Prüfung bereit"
             + (f", davon {tests} unabhängige Testbilder." if tests else ".")
-            + (f" Zweitprüfung: {verified.get('removed', 0)} entfernt, {verified.get('relabelled', 0)} umbenannt." if verified else ""),
-            f"ML labeling finished: {images} images with {boxes} boxes are ready for review.",
+            + (f" Qwen: {verified.get('removed', 0)} entfernt, {verified.get('relabelled', 0)} umbenannt." if verified else ""),
+            f"Labeling finished: {images} images with {boxes} boxes are ready for review.",
             f"Etiquetado ML terminado: {images} imágenes con {boxes} cajas listas para revisar.",
             f"Annotation ML terminée : {images} images avec {boxes} boîtes prêtes à être vérifiées.",
         ))
