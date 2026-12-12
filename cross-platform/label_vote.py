@@ -61,6 +61,41 @@ def match(first: list[dict[str, Any]], second: list[dict[str, Any]]) -> list[tup
     return pairs
 
 
+def one_box_per_person(boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drops a box around two people who have their own, and parts of a person (an arm, the legs) inside
+    that person's box. Somebody small behind a person near the camera looks like such a part too: that
+    box stays when both methods found it on their own."""
+    def inside(a: dict[str, Any], b: dict[str, Any]) -> bool:
+        width = min(a["x"] + a["width"], b["x"] + b["width"]) - max(a["x"], b["x"])
+        height = min(a["y"] + a["height"], b["y"] + b["height"]) - max(a["y"], b["y"])
+        area = a["width"] * a["height"]
+        return width > 0 and height > 0 and width * height >= 0.85 * area and area < b["width"] * b["height"]
+
+    def both(box: dict[str, Any]) -> bool:
+        return bool((box.get("votes") or {}).get("sam3") and box["votes"].get("model"))
+
+    people = [box for box in boxes if group(box["category"]) == "person"]
+    gone: set[int] = set()
+    for outer in people:
+        grown = [box for box in people if box is not outer and inside(box, outer) and box["height"] >= 0.6 * outer["height"]]
+        if any(iou(a, b) < 0.3 for index, a in enumerate(grown) for b in grown[index + 1:]):
+            gone.add(id(outer))
+    for part in people:
+        outer = next((box for box in people if box is not part and id(box) not in gone and inside(part, box)), None)
+        if id(part) in gone or outer is None:
+            continue
+        tall = part["height"] >= 0.6 * outer["height"]
+        if both(part) and not tall:
+            continue
+        gone.add(id(part))
+        if tall and outer.get("votes") and part.get("votes"):
+            # The other method saw the same person, only less of it: that is its vote.
+            outer["votes"] = {name: bool(outer["votes"].get(name) or part["votes"].get(name)) for name in {**outer["votes"], **part["votes"]}}
+            if both(outer) and outer.get("disputed") == "found-by-one":
+                outer.pop("disputed")
+    return [box for box in boxes if id(box) not in gone]
+
+
 def vote(sam: list[dict[str, Any]], model: list[dict[str, Any]], known: set[str], generic: set[str]) -> list[dict[str, Any]]:
     """The boxes of both methods as one list, each with "votes" and, when they disagree, "disputed".
 

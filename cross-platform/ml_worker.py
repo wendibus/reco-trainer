@@ -2271,20 +2271,31 @@ def ml_label_detect(args: argparse.Namespace) -> None:
             names_to_category = detection_category_map(wanted)
             for index, frame in enumerate(frames, start=1):
                 region = sam3_labeler.Region(project_root, frame)
-                path = region.path
-                if not region.whole:
-                    path = Path(temporary) / "region.jpg"
-                    region.image.save(path, quality=95)
-                detections = normalize_detection_batch(model.predict([str(path)], threshold=min(thresholds[name] for name in wanted)), 1)[0]
-                names = detections.data.get("class_name") if hasattr(detections, "data") else None
-                for position, corners in enumerate(detections.xyxy):
-                    if names is not None:
-                        name = str(names[position])
-                    else:
-                        name = {0: "person", 32: "sports ball"}.get(int(detections.class_id[position]), "")
-                    category = names_to_category.get(name)
-                    if category in wanted and float(detections.confidence[position]) >= thresholds[category]:
-                        found[frame["id"]].append((tuple(float(value) for value in corners), float(detections.confidence[position]), category))
+                width, height = region.image.size
+                seen: dict[str, list[tuple[tuple[float, float, float, float], float]]] = {}
+                # The detector shrinks every image to a few hundred pixels: on a wide one a ball is gone
+                # then. So it also looks at the same tiles as SAM 3.
+                for window in [None, *(sam3_labeler.tiles(width, height) if max(width, height) > sam3_labeler.TILE_ABOVE else [])]:
+                    left, top = window[:2] if window else (0, 0)
+                    path = region.path
+                    if window or not region.whole:
+                        path = Path(temporary) / "region.jpg"
+                        (region.image.crop(window) if window else region.image).save(path, quality=95)
+                    detections = normalize_detection_batch(model.predict([str(path)], threshold=min(thresholds[name] for name in wanted)), 1)[0]
+                    names = detections.data.get("class_name") if hasattr(detections, "data") else None
+                    for position, corners in enumerate(detections.xyxy):
+                        if names is not None:
+                            name = str(names[position])
+                        else:
+                            name = {0: "person", 32: "sports ball"}.get(int(detections.class_id[position]), "")
+                        category, score = names_to_category.get(name), float(detections.confidence[position])
+                        if category not in wanted or score < thresholds[category]:
+                            continue
+                        x1, y1, x2, y2 = (float(value) for value in corners)
+                        box = (x1 + left, y1 + top, x2 + left, y2 + top)
+                        if not window or not sam3_labeler.touches_inner_edge(box, window, width, height):
+                            seen.setdefault(category, []).append((box, score))
+                found[frame["id"]] += sam3_labeler.merge_detections(seen)
                 print(f"RECO_PROGRESS {number * len(frames) + index} {steps}", flush=True)
             del model
 
@@ -2303,6 +2314,7 @@ def ml_label_detect(args: argparse.Namespace) -> None:
             info["voted"] = bool(detectors)
         else:
             others, run_boxes = frame.get("annotations", []), model_boxes
+        run_boxes = label_vote.one_box_per_person(run_boxes)
         if args.final:
             run_boxes, cut = sam3_labeler.apply_limits(run_boxes, info.get("limits") or {}, lambda box: str(box["category"]), label_vote.rank)
             if cut:

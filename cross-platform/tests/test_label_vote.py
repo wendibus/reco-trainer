@@ -55,6 +55,22 @@ class VoteTests(unittest.TestCase):
         self.assertNotIn("disputed", label_vote.vote(sam, model, {"player"}, {"player"})[0])
         self.assertNotIn("disputed", label_vote.vote(sam, model, {"player"}, set())[0])  # never learned "referee"
 
+    def test_one_box_per_person(self):
+        names = lambda boxes: [item["x"] for item in label_vote.one_box_per_person(boxes)]
+        left, right = box("player", 0, 0, 40, 100), box("player", 50, 0, 40, 98)
+        self.assertEqual(names([left, right]), [0, 50])
+        self.assertEqual(names([box("player", -1, 0, 93, 100), left, right]), [0, 50])  # around both
+        self.assertEqual(names([left, box("player", 5, 30, 12, 30), box("referee", 2, 40, 30, 60)]), [0])  # an arm, the legs
+        self.assertEqual(names([left, box("ball", 5, 30, 8, 8)]), [0, 5])
+        behind = box("player", 5, 10, 10, 30, votes={"sam3": True, "model": True})
+        self.assertEqual(names([left, behind]), [0, 5])  # both methods found somebody there
+
+    def test_less_of_the_same_person_is_a_vote_for_them(self):
+        whole = box("player", 0, 0, 40, 100, votes={"sam3": True, "model": False}, disputed="found-by-one")
+        legs = box("player", 2, 30, 36, 68, votes={"sam3": False, "model": True}, disputed="found-by-one")
+        kept = label_vote.one_box_per_person([whole, legs])
+        self.assertEqual([(item["height"], item["votes"], item.get("disputed")) for item in kept], [(100, {"sam3": True, "model": True}, None)])
+
     def test_the_majority_wins(self):
         one = box("ball", 0, 0, disputed="found-by-one", votes={"sam3": False, "model": True})
         kept = label_vote.settle(one, "ball")
@@ -175,6 +191,24 @@ class RunTests(unittest.TestCase):
         self.sam({})
         self.detect([*crowd, (ball[0], 0.6, "ball")])  # unsure and unconfirmed: dropped
         self.assertNotIn("ball", [item["category"] for item in self.frame()["annotations"]])
+
+    def test_the_detector_looks_at_tiles_of_a_wide_image(self):
+        Image.new("RGB", (3000, 900), (30, 120, 40)).save(self.root / "frames" / "a.jpg")
+        self.write(vote=False)
+        sizes = []
+
+        def predict(paths, threshold):
+            with Image.open(paths[0]) as image:
+                sizes.append(image.size)
+            # The ball is only seen close up, in the middle of the first tile.
+            return [Detections([((500, 400, 530, 430), 0.9, "ball")] if len(sizes) == 2 else [])]
+
+        args = argparse.Namespace(project=str(self.root), run="r", model="nano", categories="ball", thresholds="", tier="weak", teacher="auto", final=True, language="en")
+        with mock.patch.object(ml_worker, "labeling_detectors", return_value=[(lambda: types.SimpleNamespace(predict=predict), ["ball"], set())]):
+            ml_worker.ml_label_detect(args)
+        self.assertEqual(sizes[0], (3000, 900))
+        self.assertTrue(all(size == (1008, 900) for size in sizes[1:]) and len(sizes) > 3)
+        self.assertEqual([(item["x"], item["y"]) for item in self.frame()["annotations"]], [(500, 400)])
 
     def test_qwen_is_not_started_when_all_agree(self):
         self.write()

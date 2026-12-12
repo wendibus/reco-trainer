@@ -48,6 +48,7 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(windows[0][:2], (0, 0))
         self.assertEqual(max(window[2] for window in windows), 3840)
         self.assertEqual(max(window[3] for window in windows), 1080)
+        self.assertEqual(len({window[1] for window in windows}), 1)  # 1080 is hardly more than one tile
         self.assertEqual(sam3_labeler.tiles(800, 600), [(0, 0, 800, 600)])
 
     def test_merge_keeps_one_person_box(self):
@@ -69,12 +70,20 @@ class GeometryTests(unittest.TestCase):
         self.assertIsNone(sam3_labeler.clean_polygon([[1, 1], [2, 2]], 640, 360))
         self.assertIsNone(sam3_labeler.clean_polygon("nope", 640, 360))
         self.assertEqual(sam3_labeler.clean_polygon([[-5, 0], [900, 0], [900, 500]], 640, 360), [(0, 0), (640, 0), (640, 360)])
-        self.assertEqual(sam3_labeler.polygon_bounds(square, 640, 360), (10, 10, 100, 50))
         self.assertTrue(sam3_labeler.inside_polygon(50, 30, square))
         self.assertFalse(sam3_labeler.inside_polygon(150, 30, square))
         triangle = [(0, 0), (100, 0), (0, 100)]
-        kept = sam3_labeler.keep_inside([((10, 10, 20, 20), 0.9, "ball"), ((80, 80, 90, 95), 0.9, "ball"), ((10, 40, 20, 60), 0.8, "player")], triangle)
-        self.assertEqual([item[2] for item in kept], ["ball", "player"])
+        kept = sam3_labeler.keep_inside([
+            ((10, 10, 20, 20), 0.9, "hoop"), ((80, 80, 90, 95), 0.9, "hoop"),  # only the hoop in the area
+            ((80, 80, 90, 95), 0.9, "ball"),  # a ball may be anywhere
+            ((10, 40, 20, 60), 0.8, "player"), ((10, -300, 20, 40), 0.8, "referee"), ((80, 10, 90, 90), 0.8, "player"),  # the feet count
+        ], triangle)
+        self.assertEqual([item[2] for item in kept], ["hoop", "ball", "player", "referee"])
+
+    def test_the_margin_at_the_line_grows_with_the_person(self):
+        field = [(0, 100), (500, 100), (500, 400), (0, 400)]
+        bench, far, near = ((10, 10, 40, 90), 0.8, "player"), ((60, 17, 90, 97), 0.8, "player"), ((200, 112, 300, 412), 0.8, "referee")
+        self.assertEqual(sam3_labeler.on_field([bench, far, near], field), [far, near])
 
     def test_plausibility_drops_impossible_boxes(self):
         people = [((x, 100, x + 20, 160), 0.9, "player") for x in (0, 50, 100, 150)]
@@ -211,24 +220,22 @@ class LabelRunTests(unittest.TestCase):
             ball = next(item for item in frame["annotations"] if item["category"] == "ball")
             self.assertEqual((ball["x"], ball["y"]), (200, 110))
 
-    def test_polygon_greys_out_the_outside_and_drops_boxes_there(self):
+    def test_a_drawn_area_filters_by_feet_and_leaves_the_image_whole(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self.make_project(root, crop=True)
             document = json.loads((root / "project.json").read_text(encoding="utf-8"))
-            for frame in document["frames"][:3]:
-                # An L shape inside the 200x100 rectangle at (100, 60).
-                frame["mlLabeling"]["polygon"] = [[100, 60], [300, 60], [300, 70], [180, 70], [180, 160], [100, 160]]
+            # The fake player's feet are at (22, 90), the ball at (320, 180).
+            document["frames"][0]["mlLabeling"]["polygon"] = [[0, 80], [300, 80], [300, 100], [0, 100]]
+            document["frames"][1]["mlLabeling"]["polygon"] = [[0, 200], [300, 200], [300, 300], [0, 300]]
             (root / "project.json").write_text(json.dumps(document), encoding="utf-8")
+            before = (root / document["frames"][0]["relativePath"]).read_bytes()
             self.run_label(root, FakeModel())
-            frame = json.loads((root / "project.json").read_text(encoding="utf-8"))["frames"][0]
-            self.assertEqual((frame["width"], frame["height"]), (200, 100))
-            # The ball sits at the centre (105, 55): outside the L, so dropped;
-            # the feet of the player box (22, 90) lie inside it.
-            self.assertEqual([item["category"] for item in frame["annotations"]], ["player"])
-            with Image.open(root / frame["relativePath"]) as image:
-                self.assertEqual(image.convert("RGB").getpixel((190, 90)), (114, 114, 114))
-                self.assertNotEqual(image.convert("RGB").getpixel((10, 10)), (114, 114, 114))
+            first, second = json.loads((root / "project.json").read_text(encoding="utf-8"))["frames"][:2]
+            self.assertEqual((first["width"], first["height"]), (640, 360))
+            self.assertEqual((root / first["relativePath"]).read_bytes(), before)
+            self.assertEqual(sorted(item["category"] for item in first["annotations"]), ["ball", "player"])
+            self.assertEqual([item["category"] for item in second["annotations"]], ["ball"])
 
     def test_squad_limit_cuts_a_second_ball_and_flags_the_image(self):
         class TwoBalls(FakeModel):

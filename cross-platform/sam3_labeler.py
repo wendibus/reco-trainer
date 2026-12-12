@@ -52,6 +52,7 @@ TORCH_REQUIREMENTS = ["torch", "torchvision", "transformers>=5.0.0", "accelerate
 # SAM 3 looks at 1008x1008 pixels; larger regions are also searched in tiles for small objects.
 TILE_SIZE = 1008
 TILE_OVERLAP = 0.25
+TILE_SLACK = 1.15  # a side only this much longer than a tile is not split into two nearly equal ones
 TILE_ABOVE = 1400
 SMALL_CATEGORIES = {"ball", "puck"}
 PERSON_CATEGORIES = {"player", "goalkeeper", "referee"}
@@ -184,7 +185,7 @@ def clamp_region(region: Any, width: int, height: int) -> tuple[int, int, int, i
 
 
 MAX_POLYGON_POINTS = 64
-MASK_GRAY = (114, 114, 114)
+FOOT_MARGIN = 0.05  # how far behind the line feet may be, as a share of the person's height
 
 
 def clean_polygon(points: Any, width: int, height: int) -> list[tuple[float, float]] | None:
@@ -201,12 +202,6 @@ def clean_polygon(points: Any, width: int, height: int) -> list[tuple[float, flo
     return cleaned if len(cleaned) >= 3 else None
 
 
-def polygon_bounds(points: list[tuple[float, float]], width: int, height: int) -> tuple[int, int, int, int]:
-    """(x, y, w, h) of the rectangle around the polygon, as clamp_region gives it."""
-    xs, ys = [p[0] for p in points], [p[1] for p in points]
-    return clamp_region([min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)], width, height)
-
-
 def inside_polygon(x: float, y: float, points: list[tuple[float, float]]) -> bool:
     """Ray casting; points on the edge may go either way."""
     inside = False
@@ -220,14 +215,13 @@ def inside_polygon(x: float, y: float, points: list[tuple[float, float]]) -> boo
 
 
 def keep_inside(detections: list[tuple[Box, float, str]], points: list[tuple[float, float]]) -> list[tuple[Box, float, str]]:
-    """Only boxes whose anchor lies in the free-form area: the feet for people (who stand in it),
-    the centre for everything else."""
-    kept = []
-    for box, score, category in detections:
-        anchor_y = box[3] if category in PERSON_CATEGORIES else (box[1] + box[3]) / 2
-        if inside_polygon((box[0] + box[2]) / 2, anchor_y, points):
-            kept.append((box, score, category))
-    return kept
+    """What belongs to the free-form area: people who stand in it (their feet, as on_field), and fixed
+    things like hoops with their centre in it. A ball may be in the air anywhere, so it always stays."""
+    return [
+        item for item in on_field(detections, points)
+        if item[2] in PERSON_CATEGORIES or item[2] in SMALL_CATEGORIES
+        or inside_polygon((item[0][0] + item[0][2]) / 2, (item[0][1] + item[0][3]) / 2, points)
+    ]
 
 
 def iou(a: Box, b: Box) -> float:
@@ -256,14 +250,15 @@ def tiles(width: int, height: int, size: int = TILE_SIZE, overlap: float = TILE_
     step = max(1, int(size * (1.0 - overlap)))
 
     def starts(length: int) -> list[int]:
-        if length <= size:
+        if length <= size * TILE_SLACK:
             return [0]
         values = list(range(0, length - size + 1, step))
         if values[-1] + size < length:
             values.append(length - size)
         return values
 
-    return [(x, y, min(x + size, width), min(y + size, height)) for y in starts(height) for x in starts(width)]
+    rows, columns = starts(height), starts(width)
+    return [(x, y, width if len(columns) == 1 else min(x + size, width), height if len(rows) == 1 else min(y + size, height)) for y in rows for x in columns]
 
 
 def touches_inner_edge(box: Box, window: tuple[int, int, int, int], width: int, height: int, margin: float = 2.0) -> bool:
@@ -527,10 +522,11 @@ def run_frames(document: dict[str, Any], run: str) -> list[dict[str, Any]]:
     return [frame for frame in document.get("frames", []) if (frame.get("mlLabeling") or {}).get("run") == run and not frame["mlLabeling"].get("done")]
 
 
-def on_field(detections: list[tuple[Box, float, str]], outline: list[tuple[float, float]], margin: float) -> list[tuple[Box, float, str]]:
-    """Drops people whose feet are outside the project's field outline (with a small margin for a
-    foot on the line). Balls may be in the air anywhere, so they always stay."""
-    def near(x: float, y: float) -> bool:
+def on_field(detections: list[tuple[Box, float, str]], outline: list[tuple[float, float]]) -> list[tuple[Box, float, str]]:
+    """Drops people whose feet are outside the field outline, with a small margin for a foot on the
+    line. It grows with the person: far away a few pixels are already the bench behind the line.
+    Balls may be in the air anywhere, so they always stay."""
+    def near(x: float, y: float, margin: float) -> bool:
         if inside_polygon(x, y, outline):
             return True
         for (ax, ay), (bx, by) in zip(outline, [*outline[1:], outline[0]]):
@@ -539,36 +535,32 @@ def on_field(detections: list[tuple[Box, float, str]], outline: list[tuple[float
             if math.hypot(x - ax - share * (bx - ax), y - ay - share * (by - ay)) <= margin:
                 return True
         return False
-    return [item for item in detections if item[2] not in PERSON_CATEGORIES or near((item[0][0] + item[0][2]) / 2, item[0][3])]
+    return [item for item in detections if item[2] not in PERSON_CATEGORIES or near((item[0][0] + item[0][2]) / 2, item[0][3], FOOT_MARGIN * (item[0][3] - item[0][1]))]
 
 
 class Region:
     """The searched part of one image: its pixels, where it lies, and the drawn area inside it."""
 
     def __init__(self, project_root: Path, frame: dict[str, Any]) -> None:
-        from PIL import Image, ImageDraw
+        from PIL import Image
 
         info = frame["mlLabeling"]
         self.path = project_root / frame["relativePath"]
         with Image.open(self.path) as opened:
             image = opened.convert("RGB")
         self.image_size = image.size
-        # A finished crop is already the searched area (grey outside a free-form one).
+        # A finished crop is already the searched area.
         cropped = bool(info.get("crop") and info.get("done"))
         polygon = None if cropped else clean_polygon(info.get("polygon"), image.width, image.height)
         if polygon:
-            self.box = polygon_bounds(polygon, image.width, image.height)
-        else:
-            self.box = clamp_region(None if cropped else info.get("region"), image.width, image.height)
+            # People stand in the drawn area but reach above it, and balls fly over it. The image stays
+            # whole: cutting or masking it would leave only legs to learn from.
+            info["crop"] = False
+        self.box = clamp_region(None if cropped or polygon else info.get("region"), image.width, image.height)
         x, y, w, h = self.box
-        self.whole = (x, y, w, h) == (0, 0, image.width, image.height) and not polygon
+        self.whole = (x, y, w, h) == (0, 0, image.width, image.height)
         self.image = image if self.whole else image.crop((x, y, x + w, y + h))
-        self.polygon = [(px - x, py - y) for px, py in polygon] if polygon else None
-        if self.polygon:
-            # Outside the free-form area the models see plain grey, so they find nothing there.
-            mask = Image.new("L", self.image.size, 0)
-            ImageDraw.Draw(mask).polygon(self.polygon, fill=255)
-            self.image = Image.composite(self.image, Image.new("RGB", self.image.size, MASK_GRAY), mask)
+        self.polygon = polygon
 
     def finish(self, frame: dict[str, Any], detections: list[tuple[Box, float, str]], confirmed: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """Filters detections (in region coordinates) and returns them as boxes of the stored image;
@@ -596,7 +588,7 @@ class Region:
         if outline:
             width, height = self.image_size
             points = [(float(px) * width - x, float(py) * height - y) for px, py in outline]
-            detections = on_field(detections, points, 0.005 * math.hypot(width, height))
+            detections = on_field(detections, points)
         if not info.get("crop"):
             info["region"] = [x, y, w, h]
         elif not info.get("done"):
@@ -625,6 +617,8 @@ def label_frame(model: Any, project_root: Path, frame: dict[str, Any], prompts: 
     region = Region(project_root, frame)
     added = region.finish(frame, detect_region(model, region.image, prompts, threshold, tile_all))
     limits = info.get("limits") or {}
+    if not info.get("vote"):
+        added = label_vote.one_box_per_person(added)
     if limits and not info.get("vote"):  # with a vote the limits wait until all methods were heard
         added, cut = apply_limits(added, limits, lambda box: box["category"], lambda box: box["confidence"])
         info["overLimit"] = cut

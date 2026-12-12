@@ -1816,14 +1816,14 @@ def ml_labeling_job(payload: dict, stages_before: int = 0) -> None:
             _video, _duration, video_width, video_height = info
             sx, sy = video_width / max(width, 1), video_height / max(height, 1)
             if polygon:
-                return sam3_labeler.polygon_bounds(polygon_for(info), video_width, video_height)
+                return 0, 0, video_width, video_height  # the area says where people stand; the image stays whole
             return sam3_labeler.clamp_region([float(region_in.get("x") or 0) * sx, float(region_in.get("y") or 0) * sy, float(region_in.get("width") or width) * sx, float(region_in.get("height") or height) * sy], video_width, video_height)
         try:
             count = max(1, min(ML_LABELING_MAX_IMAGES, int(payload.get("count") or 20)))
             threshold = min(0.95, max(0.05, float(payload.get("threshold") or 0.3)))
         except (TypeError, ValueError):
             count, threshold = 20, 0.3
-        crop = bool(payload.get("crop", True))
+        crop = bool(payload.get("crop", True)) and not polygon
         quality = payload.get("quality") if payload.get("quality") in {"accurate", "sam3", "fast"} else "accurate"
         tile_all = bool(payload.get("tileAll", True))
         thresholds_in = payload.get("thresholds") if isinstance(payload.get("thresholds"), dict) else {}
@@ -1906,9 +1906,8 @@ def ml_labeling_job(payload: dict, stages_before: int = 0) -> None:
                 if crop:
                     # The cut-out is its own camera view: own video key, so a field outline of the
                     # whole video is never applied to it.
-                    shape = ";".join(f"{px:.0f},{py:.0f}" for px, py in item_polygon) if item_polygon else ""
-                    frame_video_id = hashlib.sha256(f"{item_video}|{x},{y},{w},{h}|{shape}".encode("utf-8")).hexdigest()[:12]
-                    frame_video_name = f"{item_video.name} · {w}×{h}+{x}+{y}" + (f" · poly{len(polygon)}" if polygon else "")
+                    frame_video_id = hashlib.sha256(f"{item_video}|{x},{y},{w},{h}|".encode("utf-8")).hexdigest()[:12]
+                    frame_video_name = f"{item_video.name} · {w}×{h}+{x}+{y}"
                 else:
                     frame_video_id, frame_video_name = video_id, item_video.name
                 for index, path in enumerate(generated, start=1):
