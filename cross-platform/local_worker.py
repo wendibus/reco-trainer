@@ -55,6 +55,7 @@ from worker_base import (  # standard library only: files, processes, environmen
     utc_now,
     venv_python_path,
 )
+from worker_state import STATE, LocalState, localized, notify_change, wait_for_change  # noqa: F401 - LocalState for the tests
 
 
 HOST = os.environ.get("RECO_BIND_HOST", "127.0.0.1")
@@ -89,24 +90,6 @@ SPORT_CATEGORIES = {
     "lacrosse": ["ball", "player", "goalkeeper", "referee", "goal"],
     "american_football": ["ball", "player", "referee", "goalpost"],
 }
-
-
-def localized(german: str, english: str, spanish: str | None = None, french: str | None = None) -> str:
-    """Pick the right translation for STATE's current language (see
-    LocalState.language, set from each request's "language" field in
-    do_POST()). Mirrors ml_worker.py's localized() helper, which every
-    subprocess action already uses via its own --language argument - this is
-    the equivalent for status/error text generated directly in this file
-    rather than by a ml_worker.py subprocess.
-    """
-    language = STATE.language
-    if language == "en":
-        return english
-    if language == "es":
-        return spanish or english
-    if language == "fr":
-        return french or english
-    return german
 
 
 _ACCELERATOR_CACHE: dict[str, dict] = {}
@@ -292,142 +275,72 @@ def model_registry_snapshot(root: Path | None) -> list[dict]:
     return result
 
 
-class LocalState:
-    def __init__(self) -> None:
-        self.lock = threading.RLock()
-        self.selected_folder: Path | None = None
-        self.folder_empty = False
-        self.project_root: Path | None = None
-        self.project: dict | None = None
-        self.operation = "idle"
-        self.progress = 0.0
-        # Empty, not a hardcoded-German default: STATE exists before any
-        # request (and its "language" field) has ever been seen, so there is
-        # no language to render this in yet. page.tsx's existing
-        # `worker?.message || t.localReady` fallback already shows a properly
-        # localized placeholder for an empty message.
-        self.message = ""
-        self.log: list[str] = []
-        self.busy = False
-        self.error: str | None = None
-        self.simulation: dict | None = None
-        # Second simulation for the side-by-side model comparison (slot "b").
-        self.simulation_b: dict | None = None
-        # Source video per simulation slot, kept out of the status so "same video
-        # as A" can re-run without another file dialog.
-        self.simulation_videos: dict[str, Path] = {}
-        # The section (start and length in seconds, every n-th image) of that video per slot, so "same video as A" takes the same one.
-        self.simulation_sections: dict[str, tuple[float, float, int]] = {}
-        # Extraction progress for the progress dialog: video n of m, frames done/target, start time.
-        self.detail: dict | None = None
-        # Multi-step jobs: {"index": 2, "count": 5, "label": "..."} ("Step 2/5: ...").
-        self.stage: dict | None = None
-        # Summary of the last finished job (for example a dataset export), shown in its dialog.
-        self.result: dict | None = None
-        # AMD/Intel graphics: the last fallback to the CPU reported by ml_worker (RECO_GPU_FALLBACK)
-        # and the summary of the last diagnosis report (see gpu_diagnosis.py).
-        self.gpu_problem: dict | None = None
-        self.gpu_diagnosis: dict | None = None
-        self.gpu_auto_diagnosed = False
-        self.gpu_diagnosing = False
-        # Updated from the "language" field of every request body (see
-        # do_POST()) - every status/error message this file itself generates
-        # (as opposed to ml_worker.py subprocess output, which already gets an
-        # explicit --language argument per call) reads this via localized()
-        # rather than being threaded through as an explicit parameter.
-        self.language = "de"
-
-    def update(self, **values) -> None:
-        with self.lock:
-            for key, value in values.items():
-                setattr(self, key, value)
-        notify_change()
-
-    def append_log(self, line: str) -> None:
-        with self.lock:
-            clean = line.rstrip()
-            if clean:
-                self.log.append(clean)
-                self.log = self.log[-250:]
-
-    def _snapshot(self) -> dict:
-        with self.lock:
-            frames = (self.project or {}).get("frames", [])
-            training_frames = [frame for frame in frames if frame.get("reviewStatus") != "candidate" and not frame.get("heldOut")]
-            candidates = [frame for frame in frames if frame.get("reviewStatus") == "candidate"]
-            annotations = [annotation for frame in training_frames for annotation in frame.get("annotations", [])]
-            classes = sorted({str(annotation.get("category")) for annotation in annotations})
-            return {
-                "connected": True,
-                "platform": platform.system(),
-                "selectedFolder": str(self.selected_folder) if self.selected_folder else None,
-                "folderName": self.selected_folder.name if self.selected_folder else None,
-                "folderEmpty": self.folder_empty,
-                "projectRoot": str(self.project_root) if self.project_root else None,
-                "operation": self.operation,
-                "progress": self.progress,
-                "message": self.message,
-                "busy": self.busy,
-                "error": self.error,
-                "sport": (self.project or {}).get("sport"),
-                "framesPerVideo": (self.project or {}).get("framesPerVideo", DEFAULT_FRAMES_PER_VIDEO),
-                # per video since 0.29; "fieldGeometry" only for a project without videos yet
-                "fieldGeometries": field_geometry.geometries(self.project),
-                "fieldGeometry": (self.project or {}).get("fieldGeometry"),
-                "stats": {
-                    "frameCount": len(training_frames),
-                    "candidateCount": len(candidates),
-                    "annotatedFrames": sum(bool(frame.get("annotations")) for frame in training_frames),
-                    "unconfirmedEmpty": sum(1 for frame in training_frames if not frame.get("annotations") and frame.get("reviewStatus") != "reviewed" and not frame.get("emptyConfirmed")),
-                    "annotationCount": len(annotations),
-                    "automaticCount": sum(annotation.get("source") == "auto" for annotation in annotations),
-                    "classes": classes,
-                },
-                "hardware": hardware_summary(),
-                "gpu": gpu_status(),
-                "rocm": rocm_status(),
-                "lastTraining": (self.project or {}).get("lastTraining"),
-                "trainingHistory": (self.project or {}).get("trainingHistory", []),
-                "modelLibrary": model_library_snapshot(self.project_root),
-                "modelRegistry": model_registry_snapshot(self.project_root),
-                "hardwareTier": {"detected": detected_tier(), "plans": teachers.TIER_PLANS},
-                "mlReady": bool(self.project_root and venv_python_path(ml_venv(self.project_root)).is_file()),
-                "benchmark": benchmark_snapshot(self.project_root),
-                "frames": frames,
-                "videoRoles": (self.project or {}).get("videoRoles") or {},
-                # The split the next training uses, so the image list can show each image's role.
-                "splits": dataset_split.preview(frames, self.language, (self.project.get("lastTraining") or {}).get("completedAt"), self.project.get("videoRoles")) if self.project and ((self.project.get("augmentation") or {}).get("mode") not in {"mixed", "real-only"}) else None,
-                "log": "\n".join(self.log[-80:]),
-                # only for the project it was made in: its images live in that project's folder
-                "simulation": self.simulation if (self.simulation or {}).get("root", str(self.project_root)) == str(self.project_root) else None,
-                "simulationB": self.simulation_b if (self.simulation_b or {}).get("root", str(self.project_root)) == str(self.project_root) else None,
-                "detail": self.detail,
-                "stage": self.stage,
-            }
-
-    def snapshot(self) -> dict:
-        data = self._snapshot()
-        jobs = JOBS.snapshot()
-        data["jobs"] = jobs
-        data["hubUploadReady"] = bool(model_hub.HUB_CLIENT_ID)
-        current = jobs["current"]
-        data["cancellable"] = bool(current and current["cancellable"] and current["status"] == "running")
-        return data
+def project_snapshot() -> dict:
+    """Status of the open project and the running operation, without the job list."""
+    with STATE.lock:
+        frames = (STATE.project or {}).get("frames", [])
+        training_frames = [frame for frame in frames if frame.get("reviewStatus") != "candidate" and not frame.get("heldOut")]
+        candidates = [frame for frame in frames if frame.get("reviewStatus") == "candidate"]
+        annotations = [annotation for frame in training_frames for annotation in frame.get("annotations", [])]
+        classes = sorted({str(annotation.get("category")) for annotation in annotations})
+        return {
+            "connected": True,
+            "platform": platform.system(),
+            "selectedFolder": str(STATE.selected_folder) if STATE.selected_folder else None,
+            "folderName": STATE.selected_folder.name if STATE.selected_folder else None,
+            "folderEmpty": STATE.folder_empty,
+            "projectRoot": str(STATE.project_root) if STATE.project_root else None,
+            "operation": STATE.operation,
+            "progress": STATE.progress,
+            "message": STATE.message,
+            "busy": STATE.busy,
+            "error": STATE.error,
+            "sport": (STATE.project or {}).get("sport"),
+            "framesPerVideo": (STATE.project or {}).get("framesPerVideo", DEFAULT_FRAMES_PER_VIDEO),
+            # per video since 0.29; "fieldGeometry" only for a project without videos yet
+            "fieldGeometries": field_geometry.geometries(STATE.project),
+            "fieldGeometry": (STATE.project or {}).get("fieldGeometry"),
+            "stats": {
+                "frameCount": len(training_frames),
+                "candidateCount": len(candidates),
+                "annotatedFrames": sum(bool(frame.get("annotations")) for frame in training_frames),
+                "unconfirmedEmpty": sum(1 for frame in training_frames if not frame.get("annotations") and frame.get("reviewStatus") != "reviewed" and not frame.get("emptyConfirmed")),
+                "annotationCount": len(annotations),
+                "automaticCount": sum(annotation.get("source") == "auto" for annotation in annotations),
+                "classes": classes,
+            },
+            "hardware": hardware_summary(),
+            "gpu": gpu_status(),
+            "rocm": rocm_status(),
+            "lastTraining": (STATE.project or {}).get("lastTraining"),
+            "trainingHistory": (STATE.project or {}).get("trainingHistory", []),
+            "modelLibrary": model_library_snapshot(STATE.project_root),
+            "modelRegistry": model_registry_snapshot(STATE.project_root),
+            "hardwareTier": {"detected": detected_tier(), "plans": teachers.TIER_PLANS},
+            "mlReady": bool(STATE.project_root and venv_python_path(ml_venv(STATE.project_root)).is_file()),
+            "benchmark": benchmark_snapshot(STATE.project_root),
+            "frames": frames,
+            "videoRoles": (STATE.project or {}).get("videoRoles") or {},
+            # The split the next training uses, so the image list can show each image's role.
+            "splits": dataset_split.preview(frames, STATE.language, (STATE.project.get("lastTraining") or {}).get("completedAt"), STATE.project.get("videoRoles")) if STATE.project and ((STATE.project.get("augmentation") or {}).get("mode") not in {"mixed", "real-only"}) else None,
+            "log": "\n".join(STATE.log[-80:]),
+            # only for the project it was made in: its images live in that project's folder
+            "simulation": STATE.simulation if (STATE.simulation or {}).get("root", str(STATE.project_root)) == str(STATE.project_root) else None,
+            "simulationB": STATE.simulation_b if (STATE.simulation_b or {}).get("root", str(STATE.project_root)) == str(STATE.project_root) else None,
+            "detail": STATE.detail,
+            "stage": STATE.stage,
+        }
 
 
-# Every change to STATE or the job list wakes up /api/events (server-sent events).
-CHANGED = threading.Condition()
-_CHANGE_COUNTER = 0
-
-
-def notify_change() -> None:
-    global _CHANGE_COUNTER
-    with CHANGED:
-        _CHANGE_COUNTER += 1
-        CHANGED.notify_all()
-
-
-STATE = LocalState()
+def status_snapshot() -> dict:
+    """What /api/status answers: the project status plus the jobs."""
+    data = project_snapshot()
+    jobs = JOBS.snapshot()
+    data["jobs"] = jobs
+    data["hubUploadReady"] = bool(model_hub.HUB_CLIENT_ID)
+    current = jobs["current"]
+    data["cancellable"] = bool(current and current["cancellable"] and current["status"] == "running")
+    return data
 
 
 class WorkerUserError(RuntimeError):
@@ -4398,7 +4311,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         route = urlparse(self.path)
         if route.path == "/api/status":
-            self.json_response(STATE.snapshot())
+            self.json_response(status_snapshot())
             return
         if route.path == "/api/gpu-report":
             try:
@@ -4529,10 +4442,7 @@ class Handler(BaseHTTPRequestHandler):
         last_sent = 0.0
         try:
             while True:
-                with CHANGED:
-                    if _CHANGE_COUNTER == seen:
-                        CHANGED.wait(timeout=15)
-                    counter = _CHANGE_COUNTER
+                counter = wait_for_change(seen, timeout=15)
                 if counter == seen:
                     self.wfile.write(b": keep-alive\n\n")
                 else:
@@ -4640,7 +4550,7 @@ class Handler(BaseHTTPRequestHandler):
                 if JOBS.has_pending():
                     raise RuntimeError(localized("Bitte warten, bis die laufenden Vorgänge beendet sind.", "Please wait until the running operations have finished.", "Espera a que terminen las operaciones en curso.", "Veuillez attendre la fin des opérations en cours."))
                 folder = select_folder()
-                self.json_response({"ok": True, "folder": str(folder), "status": STATE.snapshot()})
+                self.json_response({"ok": True, "folder": str(folder), "status": status_snapshot()})
             elif self.path == "/api/cancel":
                 job = JOBS.cancel(payload.get("jobId") or None)
                 self.json_response({"ok": True, "job": job})
@@ -4671,7 +4581,7 @@ class Handler(BaseHTTPRequestHandler):
                     # Files may have been added since selecting; an empty folder is a hint, not a failed job.
                     STATE.update(folder_empty=folder_is_empty(STATE.selected_folder))
                     if STATE.folder_empty:
-                        self.json_response({"ok": True, "job": None, "status": STATE.snapshot()})
+                        self.json_response({"ok": True, "job": None, "status": status_snapshot()})
                         return
                 job = JOBS.submit("prepare", extract_project, payload.get("sport", "basketball"), count)
                 self.json_response({"ok": True, "job": job})
@@ -4699,15 +4609,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response({"ok": True, "job": job})
             elif self.path == "/api/consistency-review":
                 review_consistency_frame(payload)
-                self.json_response({"ok": True, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/annotations":
                 save_annotations(payload)
-                self.json_response({"ok": True, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/field-detect":
                 self.json_response({"ok": True, **detect_field_for_frame(payload)})
             elif self.path == "/api/field-geometry":
                 save_field_geometry(payload)
-                self.json_response({"ok": True, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/reveal-training-folder":
                 reveal_training_folder(str(payload["exportName"]) if payload.get("exportName") else None)
                 self.json_response({"ok": True})
@@ -4715,27 +4625,27 @@ class Handler(BaseHTTPRequestHandler):
                 if STATE.busy:
                     raise RuntimeError(localized("Ein lokaler Vorgang läuft bereits.", "A local operation is already running.", "Ya hay una operación local en curso.", "Une opération locale est déjà en cours."))
                 remove_training_frame(payload)
-                self.json_response({"ok": True, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/remove-unlabelled-frames":
                 if STATE.busy:
                     raise RuntimeError(localized("Ein lokaler Vorgang läuft bereits.", "A local operation is already running.", "Ya hay una operación local en curso.", "Une opération locale est déjà en cours."))
                 remove_unlabelled_frames(payload)
-                self.json_response({"ok": True, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/adopt-candidates":
                 if STATE.busy:
                     raise RuntimeError(localized("Ein lokaler Vorgang läuft bereits.", "A local operation is already running.", "Ya hay una operación local en curso.", "Une opération locale est déjà en cours."))
                 adopt_candidate_frames(payload)
-                self.json_response({"ok": True, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/video-role":
                 if STATE.busy:
                     raise RuntimeError(localized("Ein lokaler Vorgang läuft bereits.", "A local operation is already running.", "Ya hay una operación local en curso.", "Une opération locale est déjà en cours."))
                 set_video_role(payload)
-                self.json_response({"ok": True, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/review-candidate":
                 if STATE.busy:
                     raise RuntimeError(localized("Ein lokaler Vorgang läuft bereits.", "A local operation is already running.", "Ya hay una operación local en curso.", "Une opération locale est déjà en cours."))
                 review_candidate(payload)
-                self.json_response({"ok": True, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/benchmark-ground-truth":
                 if STATE.busy:
                     raise RuntimeError(localized("Ein lokaler Vorgang läuft bereits.", "A local operation is already running.", "Ya hay una operación local en curso.", "Une opération locale est déjà en cours."))
@@ -4763,13 +4673,13 @@ class Handler(BaseHTTPRequestHandler):
                 choice = str(payload.get("choice", ""))
                 save_amd_choice(choice)
                 job = JOBS.submit("gpu-test", gpu_test_action, payload) if choice == "yes" else None
-                self.json_response({"ok": True, "job": job, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "job": job, "status": status_snapshot()})
             elif self.path == "/api/rocm-setup":
                 job = JOBS.submit("rocm-setup", rocm_setup_action, payload)
                 self.json_response({"ok": True, "job": job})
             elif self.path == "/api/rocm-enabled":
                 set_rocm_enabled(bool(payload.get("enabled")))
-                self.json_response({"ok": True, "status": STATE.snapshot()})
+                self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/gpu-diagnose":
                 job = JOBS.submit("gpu-diagnose", gpu_diagnose_action, {"trigger": "manual"})
                 self.json_response({"ok": True, "job": job})

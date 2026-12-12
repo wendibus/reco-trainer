@@ -584,7 +584,7 @@ class CancelExtractionTests(unittest.TestCase):
                     if detail.get("phase") == "extract" and detail.get("framesDone", 0) >= 1:
                         break
                     __import__("time").sleep(0.1)
-                self.assertTrue(local_worker.STATE.snapshot()["cancellable"])
+                self.assertTrue(local_worker.status_snapshot()["cancellable"])
                 self.assertEqual(local_worker.STATE.detail["videoCount"], 2)
                 self.assertEqual(local_worker.STATE.detail["framesTarget"], 40)
                 local_worker.JOBS.cancel(job["id"])
@@ -976,9 +976,9 @@ class SimulationSlotTests(unittest.TestCase):
     def test_a_simulation_is_only_shown_in_the_project_it_was_made_in(self):
         with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
             local_worker.STATE.update(project_root=Path(first), project={"sport": "basketball", "frames": []}, simulation={"id": "1", "frames": [], "root": first})
-            self.assertEqual(local_worker.STATE._snapshot()["simulation"]["id"], "1")
+            self.assertEqual(local_worker.project_snapshot()["simulation"]["id"], "1")
             local_worker.STATE.update(project_root=Path(second))
-            self.assertIsNone(local_worker.STATE._snapshot()["simulation"])
+            self.assertIsNone(local_worker.project_snapshot()["simulation"])
 
     def test_rejects_a_package_id_with_a_path(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -1180,7 +1180,7 @@ class ParityActionTests(unittest.TestCase):
             local_worker.save_field_geometry({"corners": corners, "realWidth": 15, "realLength": 28})
             saved = json.loads((root / "project.json").read_text())["fieldGeometry"]
             self.assertEqual(saved, {"corners": corners})
-            self.assertEqual(local_worker.STATE.snapshot()["fieldGeometry"], saved)
+            self.assertEqual(local_worker.status_snapshot()["fieldGeometry"], saved)
 
     def test_saves_a_partial_field_outline_with_points_on_the_image_edge(self):
         with tempfile.TemporaryDirectory() as temporary:

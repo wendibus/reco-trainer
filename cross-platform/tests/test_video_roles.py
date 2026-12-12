@@ -73,8 +73,8 @@ class WorkerRoleTests(unittest.TestCase):
             try:
                 worker.set_video_role({"videoID": "a", "role": "valid"})
                 self.assertEqual(json.loads((root / "project.json").read_text())["videoRoles"], {"a": "valid"})
-                self.assertEqual(worker.STATE.snapshot()["videoRoles"], {"a": "valid"})
-                self.assertEqual(worker.STATE.snapshot()["splits"]["roles"]["a0"], "valid")
+                self.assertEqual(worker.status_snapshot()["videoRoles"], {"a": "valid"})
+                self.assertEqual(worker.status_snapshot()["splits"]["roles"]["a0"], "valid")
                 worker.set_video_role({"videoID": "a", "role": "auto"})
                 self.assertNotIn("videoRoles", json.loads((root / "project.json").read_text()))
                 for bad in ({"videoID": "a", "role": "boss"}, {"videoID": "nope", "role": "test"}, {"videoID": "import-1", "role": "test"}):

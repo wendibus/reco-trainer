@@ -32,6 +32,7 @@ class RepairTests(unittest.TestCase):
 
     def tearDown(self):
         self.worker.STATE.update(language="de")
+        del self.worker.STATE.append_log  # STATE is shared by every loaded copy of the worker
 
     def run_with(self, reports):
         sequence = iter(reports)

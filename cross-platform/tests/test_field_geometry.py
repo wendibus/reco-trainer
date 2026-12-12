@@ -73,7 +73,7 @@ class WorkerTests(unittest.TestCase):
         backups = list((self.root / "backups").glob("project-*feldgrenze-pro-video.json"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(json.loads(backups[0].read_text()), original, "backup holds the project as it was")
-        snapshot = local_worker.STATE.snapshot()
+        snapshot = local_worker.status_snapshot()
         self.assertEqual(snapshot["fieldGeometries"]["rechts.mp4"], OLD)
 
     def test_saves_the_outline_of_one_video_or_all(self):
