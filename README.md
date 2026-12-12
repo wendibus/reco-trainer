@@ -47,7 +47,7 @@ Requirements: Python 3.10 or newer (3.12 recommended) and FFmpeg. Node.js is *no
 
 1. Download and extract `Reco.Trainer.Windows.<version>.zip` from the [latest release](https://github.com/wendibus/reco-trainer/releases/latest).
 2. Open the extracted folder and run `Start Reco Trainer Windows.bat`.
-3. Keep the terminal window open. The interface runs at <http://localhost:8766/>.
+3. Reco Trainer opens in its own window (Microsoft Edge without tabs; otherwise your default browser at <http://localhost:8766/>). Keep the terminal window open while you work.
 4. Pick a sport and a working folder, then run **Set up ML** once. If an NVIDIA GPU is detected, PyTorch is installed with CUDA support automatically.
 
 ### Linux
