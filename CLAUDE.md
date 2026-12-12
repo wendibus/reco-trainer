@@ -31,7 +31,7 @@
   opt-in in the dialog, never bundled. Everything else is Apache/MIT.
 
 ## Labeling (one path, replaces the old auto-label button)
-- Job `ml-labeling` (`ml_labeling_job`): methods `sam3` (`sam3_labeler.py label`), `model` (`ml_worker.py ml-label-detect`),
+- Job `ml-labeling` (`ml_labeling_job` in `ml_labeling.py`): methods `sam3` (`sam3_labeler.py label`), `model` (`ml_worker.py ml-label-detect`),
   then Qwen (`ml-label-verify`). `label_vote.py` holds the majority rule; only disputed boxes go to Qwen.
 - Runs on project images set `mlLabeling.existing`: their files and earlier boxes must never be changed or deleted.
 - "Extend dataset" and the independent test (`expand_dataset`) call the same job with scope `candidates`.
@@ -47,7 +47,10 @@
    Also done: `worker_run.py` runs the helper programs (`run_logged`, `run_json`, `find_ml_worker`, `system_python`),
    `gpu_jobs.py` holds the AMD setup, card test and diagnosis report. Both need things from `local_worker` (job list,
    "Set up ML"), which hands them over once with `gpu_jobs.connect()` instead of being imported.
-2. Next: move ML labeling out (~450 lines), then further sections, one per commit.
+   `video_files.py` (length, size, extraction), `project_store.py` (project.json, classes, model library) and
+   `torch_setup.py` (CUDA/CPU repair) are shared helpers below the jobs. `ml_labeling.py` holds the labeling job;
+   only its folder dialog (`ml_labeling_select`) is still in `local_worker.py`.
+2. Next sections, one per commit: tracking simulation, then extraction and "Extend dataset".
 3. In `ml_worker.py`: model registry, dataset export, consistency check.
 4. Last: split the long functions (`Handler`, `ml_action`, `train`).
 Each step: tests, `tsc` and the build must be green before committing. Pure moves must not change behaviour.

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import field_geometry
 import local_worker
+import ml_labeling
 
 OLD = {"corners": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], "realWidth": 20.0, "realLength": 40.0}
 LEFT = [[0.0, 0.2], [0.6, 0.2], [0.6, 1.0], [0.0, 1.0]]
@@ -26,7 +27,7 @@ def old_project() -> dict:
 def outlines_in_a_run(project: dict) -> dict:
     """The outline each video's images take into a labeling run."""
     project = copy.deepcopy(project)
-    local_worker.mark_existing_frames(project, "r", ["player"], "all", {})
+    ml_labeling.mark_existing_frames(project, "r", ["player"], "all", {})
     return {item["videoName"]: item["mlLabeling"].get("outline") for item in project["frames"]}
 
 

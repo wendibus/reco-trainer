@@ -19,6 +19,7 @@ from PIL import Image
 HERE = Path(__file__).resolve().parents[1]
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import ml_labeling  # noqa: E402
 import sam3_labeler  # noqa: E402
 import torch_setup  # noqa: E402
 import video_files  # noqa: E402
@@ -308,7 +309,7 @@ class LocalWorkerJobTests(unittest.TestCase):
                 info = worker.ml_labeling_select({})
             self.assertEqual([video["name"] for video in info["videos"]], ["game.mp4"])
             self.assertIn("ball", info["prompts"])
-            preview = worker.ml_labeling_preview(0, 0.5)
+            preview = ml_labeling.ml_labeling_preview(0, 0.5)
             with Image.open(preview) as image:
                 self.assertEqual(image.size, (640, 360))
 
@@ -317,14 +318,13 @@ class LocalWorkerJobTests(unittest.TestCase):
                 values = dict(zip(arguments[::2], arguments[1::2]))
                 args = argparse.Namespace(project=values["--project"], run=values["--run"], categories=values["--categories"], prompts=values["--prompts"], threshold=float(values["--threshold"]), language="en")
                 with mock.patch.object(sam3_labeler, "load_model", return_value=FakeModel()):
-                    worker.sam3_labeler.load_model = sam3_labeler.load_model
                     sam3_labeler.label(args)
                 return {"images": 4, "boxes": 8}
 
-            with mock.patch.object(worker, "ensure_sam3", return_value=Path(sys.executable)), \
-                    mock.patch.object(worker, "run_logged", side_effect=fake_run_logged), \
-                    mock.patch.object(worker, "sam3_license_file", return_value=base / "license.json"):
-                worker.ml_labeling_job({"video": 0, "region": {"x": 100, "y": 50, "width": 320, "height": 200}, "count": 4, "crop": True, "autoTest": False,
+            with mock.patch.object(ml_labeling, "ensure_sam3", return_value=Path(sys.executable)), \
+                    mock.patch.object(ml_labeling, "run_logged", side_effect=fake_run_logged), \
+                    mock.patch.object(ml_labeling, "sam3_license_file", return_value=base / "license.json"):
+                ml_labeling.ml_labeling_job({"video": 0, "region": {"x": 100, "y": 50, "width": 320, "height": 200}, "count": 4, "crop": True, "autoTest": False,
                                         "categories": ["ball", "player"], "prompts": {"ball": ["basketball"]}, "threshold": 0.3, "licenseAccepted": True})
             self.assertEqual(worker.STATE.operation, "ready", worker.STATE.error)
             frames = json.loads((root / "project.json").read_text(encoding="utf-8"))["frames"]
@@ -338,18 +338,17 @@ class LocalWorkerJobTests(unittest.TestCase):
                     self.assertEqual(image.size, (320, 200))
 
     def test_plan_spreads_training_images_and_sets_tests_apart(self):
-        worker = self.worker
-        self.assertEqual(worker.test_images(4), 10)
-        self.assertEqual(worker.test_images(100), 20)
-        self.assertEqual(worker.test_images(2000), 150)
+        self.assertEqual(ml_labeling.test_images(4), 10)
+        self.assertEqual(ml_labeling.test_images(100), 20)
+        self.assertEqual(ml_labeling.test_images(2000), 150)
         one = [(Path("a.mp4"), 100.0, 640, 360)]
-        plan = worker.ml_labeling_plan(one, 30, 10)
+        plan = ml_labeling.ml_labeling_plan(one, 30, 10)
         self.assertEqual([(item["role"], item["count"]) for item in plan], [("train", 30), ("test", 10)])
         train, test = plan
         self.assertLessEqual(train["section"][0] + train["section"][1], 80.0 + 1e-6)
         self.assertGreaterEqual(test["section"][0], 85.0 - 1e-6)
         three = [(Path("a.mp4"), 100.0, 640, 360), (Path("b.mp4"), 300.0, 640, 360), (Path("c.mp4"), 50.0, 640, 360)]
-        plan = worker.ml_labeling_plan(three, 40, 10)
+        plan = ml_labeling.ml_labeling_plan(three, 40, 10)
         self.assertEqual(plan[0]["role"], "test")
         self.assertEqual(plan[0]["video"][0].name, "c.mp4")
         self.assertEqual(sum(item["count"] for item in plan if item["role"] == "train"), 40)
@@ -378,10 +377,10 @@ class LocalWorkerJobTests(unittest.TestCase):
                     sam3_labeler.label(args)
                 return {"images": 0, "boxes": 0}
 
-            with mock.patch.object(worker, "ensure_sam3", return_value=Path(sys.executable)), \
-                    mock.patch.object(worker, "run_logged", side_effect=fake_run_logged), \
-                    mock.patch.object(worker, "sam3_license_file", return_value=base / "license.json"):
-                worker.ml_labeling_job({"videos": [0, 1], "count": 6, "crop": False, "autoTest": True, "fullField": True, "limits": {"ball": 1, "player": 20, "goalkeeper": 2, "nonsense": 3},
+            with mock.patch.object(ml_labeling, "ensure_sam3", return_value=Path(sys.executable)), \
+                    mock.patch.object(ml_labeling, "run_logged", side_effect=fake_run_logged), \
+                    mock.patch.object(ml_labeling, "sam3_license_file", return_value=base / "license.json"):
+                ml_labeling.ml_labeling_job({"videos": [0, 1], "count": 6, "crop": False, "autoTest": True, "fullField": True, "limits": {"ball": 1, "player": 20, "goalkeeper": 2, "nonsense": 3},
                                         "categories": ["ball", "player"], "licenseAccepted": True})
             self.assertEqual(worker.STATE.operation, "ready", worker.STATE.error)
             frames = json.loads((root / "project.json").read_text(encoding="utf-8"))["frames"]
@@ -395,7 +394,7 @@ class LocalWorkerJobTests(unittest.TestCase):
             self.assertTrue(all(frame["mlLabeling"]["limits"] == {"ball": 1, "player": 20} for frame in frames))
 
     def test_vlm_choice_fits_the_computer(self):
-        pick = self.worker.recommended_vlm_models
+        pick = ml_labeling.recommended_vlm_models
         self.assertEqual(pick(memory_gb=48, apple=True)[0], "qwen4-35b-a3b-vlm")
         self.assertEqual(pick(memory_gb=24, apple=True)[0], "qwen3.5-9b-vlm")
         self.assertEqual(pick(vram_gb=16, apple=False)[0], "qwen3.5-9b-vlm")
@@ -404,11 +403,10 @@ class LocalWorkerJobTests(unittest.TestCase):
         self.assertEqual(sorted(pick(vram_gb=16, apple=False)), sorted(sam3_labeler.VLM_MODELS))
 
     def test_offload_and_cuda_helpers(self):
-        worker = self.worker
-        self.assertTrue(worker.vlm_needs_offload("qwen4-35b-a3b-vlm", vram_gb=16, apple=False))
-        self.assertFalse(worker.vlm_needs_offload("qwen4-35b-a3b-vlm", vram_gb=48, apple=False))
-        self.assertFalse(worker.vlm_needs_offload("qwen3.5-9b-vlm", vram_gb=16, apple=False))
-        self.assertFalse(worker.vlm_needs_offload("qwen4-35b-a3b-vlm", vram_gb=16, apple=True))
+        self.assertTrue(ml_labeling.vlm_needs_offload("qwen4-35b-a3b-vlm", vram_gb=16, apple=False))
+        self.assertFalse(ml_labeling.vlm_needs_offload("qwen4-35b-a3b-vlm", vram_gb=48, apple=False))
+        self.assertFalse(ml_labeling.vlm_needs_offload("qwen3.5-9b-vlm", vram_gb=16, apple=False))
+        self.assertFalse(ml_labeling.vlm_needs_offload("qwen4-35b-a3b-vlm", vram_gb=16, apple=True))
         self.assertTrue(torch_setup.cuda_build_older_than_12_8("12.1"))
         self.assertTrue(torch_setup.cuda_build_older_than_12_8("11.8"))
         self.assertFalse(torch_setup.cuda_build_older_than_12_8("12.8"))
@@ -440,10 +438,10 @@ class LocalWorkerJobTests(unittest.TestCase):
             root.mkdir()
             project = {"sport": "basketball", "frames": []}
             worker.STATE.update(project_root=root, project=project, busy=False, error=None)
-            worker.ML_LABELING.update(videos=[(base / "missing.mp4", 3.0, 640, 360)], licenseAccepted=False)
+            ml_labeling.ML_LABELING.update(videos=[(base / "missing.mp4", 3.0, 640, 360)], licenseAccepted=False)
             (base / "missing.mp4").write_bytes(b"")
-            with mock.patch.object(worker, "sam3_license_file", return_value=base / "license.json"):
-                worker.ml_labeling_job({"video": 0, "count": 2, "categories": ["ball"]})
+            with mock.patch.object(ml_labeling, "sam3_license_file", return_value=base / "license.json"):
+                ml_labeling.ml_labeling_job({"video": 0, "count": 2, "categories": ["ball"]})
             self.assertEqual(worker.STATE.operation, "error")
             self.assertIn("SAM", worker.STATE.error)
 

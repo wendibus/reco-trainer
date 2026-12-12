@@ -24,6 +24,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import label_vote  # noqa: E402
 import local_worker  # noqa: E402
+import ml_labeling  # noqa: E402
 import ml_worker  # noqa: E402
 import sam3_labeler  # noqa: E402
 import vlm  # noqa: E402
@@ -329,7 +330,7 @@ class ExistingImageTests(unittest.TestCase):
         frames = [self.frame("open"), self.frame("empty", emptyConfirmed=True), self.frame("full", annotations=[{"category": "ball"}]), self.frame("new", reviewStatus="candidate", annotations=[{"category": "player"}])]
         def marked(scope, categories):
             project = json.loads(json.dumps({"frames": frames}))
-            count = local_worker.mark_existing_frames(project, "r", categories, scope, {})
+            count = ml_labeling.mark_existing_frames(project, "r", categories, scope, {})
             names = [frame["id"] for frame in project["frames"] if frame.get("mlLabeling")]
             self.assertEqual(count, len(names))
             return names
@@ -341,13 +342,13 @@ class ExistingImageTests(unittest.TestCase):
     def test_cancelling_never_deletes_images_of_the_project(self):
         before = [self.frame("a"), self.frame("b", mlLabeling={"run": "old", "done": True})]
         project = {"sport": "basketball", "frames": json.loads(json.dumps(before))}
-        local_worker.mark_existing_frames(project, "r", ["ball"], "all", {})
+        ml_labeling.mark_existing_frames(project, "r", ["ball"], "all", {})
         self.assertEqual({frame["mlLabeling"]["run"] for frame in project["frames"]}, {"r"})
         project["frames"].append(self.frame("ml-x-r-1", mlLabeling={"run": "r"}))
         (self.root / "project.json").write_text(json.dumps(project), encoding="utf-8")
         state = {name: getattr(local_worker.STATE, name) for name in ("project",)}
         self.addCleanup(lambda: local_worker.STATE.update(**state))
-        local_worker.drop_unfinished_ml_frames(self.root, "r", "ml-*-r")
+        ml_labeling.drop_unfinished_ml_frames(self.root, "r", "ml-*-r")
         after = json.loads((self.root / "project.json").read_text(encoding="utf-8"))["frames"]
         self.assertEqual(after, before)
         self.assertEqual(sorted(path.stem for path in (self.root / "frames").iterdir()), ["a", "b"])
@@ -412,8 +413,9 @@ class ExpandDatasetTests(unittest.TestCase):
 
             local_worker.STATE.update(project_root=root, project=project, selected_folder=None, busy=False, error=None)
             try:
-                with mock.patch.object(local_worker, "run_logged", side_effect=run), mock.patch.object(local_worker, "ensure_sam3", return_value=python), \
-                        mock.patch.object(local_worker, "venv_python_path", return_value=python), mock.patch.object(local_worker, "sam3_license_accepted", return_value=licensed), \
+                with mock.patch.object(ml_labeling, "run_logged", side_effect=run), mock.patch.object(ml_labeling, "ensure_sam3", return_value=python), \
+                        mock.patch.object(ml_labeling, "venv_python_path", return_value=python), mock.patch.object(ml_labeling, "sam3_license_accepted", return_value=licensed), \
+                        mock.patch.object(local_worker, "sam3_license_accepted", return_value=licensed), \
                         mock.patch.object(local_worker, "discover_videos", return_value=[folder / "a.mp4"]), mock.patch.object(local_worker, "media_info", return_value=(10.0, 4, 2)), \
                         mock.patch.object(local_worker, "native_frame_extractor", return_value=None), mock.patch.object(local_worker, "extract_frames_for_video", side_effect=extract):
                     local_worker.expand_dataset(folder, payload, held_out=held_out)
@@ -472,9 +474,9 @@ class JobTests(unittest.TestCase):
                 return {}
             local_worker.STATE.update(project_root=root, project=project, busy=False, error=None)
             try:
-                with mock.patch.object(local_worker, "run_logged", side_effect=run), mock.patch.object(local_worker, "ensure_sam3", return_value=python) as sam3, \
-                        mock.patch.object(local_worker, "venv_python_path", return_value=python), mock.patch.object(local_worker, "sam3_license_accepted", return_value=licensed):
-                    local_worker.ml_labeling_job({"source": "project", "categories": ["ball"], **payload})
+                with mock.patch.object(ml_labeling, "run_logged", side_effect=run), mock.patch.object(ml_labeling, "ensure_sam3", return_value=python) as sam3, \
+                        mock.patch.object(ml_labeling, "venv_python_path", return_value=python), mock.patch.object(ml_labeling, "sam3_license_accepted", return_value=licensed):
+                    ml_labeling.ml_labeling_job({"source": "project", "categories": ["ball"], **payload})
                 return commands, stages, local_worker.STATE.error, sam3.called
             finally:
                 local_worker.STATE.update(**before)
