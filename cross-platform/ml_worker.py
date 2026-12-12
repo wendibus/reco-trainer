@@ -2782,6 +2782,25 @@ def finish_labeling(document: dict[str, Any], language: str) -> None:
     flag_temporal_outliers(document.get("frames", []))
 
 
+def referees_by_clothing(path: Path, boxes: list[dict[str, Any]], matches: Callable[[Any, tuple[float, float, float, float]], bool], limit: int) -> int:
+    """Players in typical referee clothing become referees (see REFEREE_CLOTHING_PROFILES); returns
+    how many. More matches than there can be referees mean a team in those colours: then none."""
+    import numpy as np
+    from PIL import Image
+
+    players = [box for box in boxes if box["category"] == "player"]
+    if not players:
+        return 0
+    with Image.open(path) as opened:
+        image = np.asarray(opened.convert("RGB"))[:, :, ::-1].copy()  # OpenCV order: BGR
+    found = [box for box in players if matches(image, (box["x"], box["y"], box["x"] + box["width"], box["y"] + box["height"]))]
+    if len(found) > limit:
+        return 0
+    for box in found:
+        box["category"] = "referee"
+    return len(found)
+
+
 def ml_label_detect(args: argparse.Namespace) -> None:
     """The project's own detector as a labeling method of a run: alone, or as the second vote next to
     SAM 3 (see label_vote.py). Boxes both find are settled; the others are marked as disputed."""
@@ -2797,7 +2816,17 @@ def ml_label_detect(args: argparse.Namespace) -> None:
     detectors = labeling_detectors(project_root, args.model, teacher_size(args.teacher, hardware_tier(args.tier)), categories, args.language)
     known = {category for _load, wanted, _generic in detectors for category in wanted}
     generic = {category for _load, _wanted, general in detectors for category in general}
-    silent = [category for category in categories if category not in known]
+    # A model that never learned referees can still tell them from players by their clothes.
+    sport = str(document.get("sport") or "")
+    clothing = referee_clothing_checker(sport) if "referee" in categories and "referee" not in known and "player" in known else None
+    referee_limit = sam3_labeler.SQUAD_LIMITS.get(sport, {}).get("referee", 2)
+    if clothing is not None:
+        emit(localized(
+            args.language,
+            "Das Modell kennt „Schiedsrichter“ nicht: Spieler in typischer Schiedsrichter-Kleidung werden als Schiedsrichter vorgeschlagen.",
+            "The model does not know “referee”: players in typical referee clothing are suggested as referees.",
+        ))
+    silent = [category for category in categories if category not in known and not (category == "referee" and clothing is not None)]
     if silent:
         emit(localized(
             args.language,
@@ -2841,7 +2870,10 @@ def ml_label_detect(args: argparse.Namespace) -> None:
         info = frame["mlLabeling"]
         after_sam = bool(info.get("done"))
         sam_boxes = [box for box in frame.get("annotations", []) if box.get("labelRun") == args.run]
-        model_boxes = sam3_labeler.Region(project_root, frame).finish(frame, found[frame["id"]], confirmed=sam_boxes)
+        region = sam3_labeler.Region(project_root, frame)
+        model_boxes = region.finish(frame, found[frame["id"]], confirmed=sam_boxes)
+        if clothing is not None and not any(box.get("category") == "referee" and box.get("labelRun") != args.run for box in frame.get("annotations", [])):
+            referees_by_clothing(region.path, model_boxes, clothing, int((info.get("limits") or {}).get("referee") or referee_limit))
         if after_sam:
             others = [box for box in frame.get("annotations", []) if box.get("labelRun") != args.run]
             run_boxes = label_vote.vote(sam_boxes, model_boxes, known, generic)

@@ -238,6 +238,7 @@ The older **CPU model (ONNX)** export writes RF-DETR's own ONNX layout (two outp
    - A box only one finds is disputed, and Qwen has the deciding vote. If your model and Qwen see a ball that SAM 3 missed, the ball stays; if Qwen agrees with SAM 3 that there is none, it goes.
    - If they disagree on the role (player, goalkeeper, referee), Qwen picks it.
    - A model abstains for classes it never learned; that is not a vote against.
+   - A model that never learned referees suggests them by their clothes (basketball: grey shirt and black trousers). This only adds a hint: if SAM 3 says player, the box stays a player and is disputed until Qwen or you decide. If more people match than there can be referees, a team wears those colours and the rule is skipped for that image.
    - Without Qwen a disputed box stays and the image is flagged for review. With only one search method, Qwen checks every box.
 3. **Classes**: short English search terms for SAM 3, and per class the minimum confidence. **Whole pitch in view** limits each class to what the sport allows (basketball: 10 players, 2 referees, 1 ball); boxes with more votes are kept first. Implausible boxes (lying "players", huge "balls") are dropped.
 

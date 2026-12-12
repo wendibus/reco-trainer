@@ -75,7 +75,8 @@ def vote(sam: list[dict[str, Any]], model: list[dict[str, Any]], known: set[str]
         box = {**box, "votes": {"sam3": True}}
         if partner is not None:
             box["votes"]["model"] = True
-            if partner["category"] != box["category"] and partner["category"] not in generic:
+            # A model that never learned SAM 3's role cannot object to it.
+            if partner["category"] != box["category"] and partner["category"] not in generic and box["category"] in known:
                 box["disputed"] = "role"
         elif box["category"] in known or (group(box["category"]) == "person" and "player" in generic):
             box["votes"]["model"] = False

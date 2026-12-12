@@ -11,7 +11,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from PIL import Image
+from PIL import Image, ImageDraw
+
+try:
+    import cv2  # noqa: F401
+    HAS_OPENCV = True
+except ImportError:
+    HAS_OPENCV = False
 
 HERE = Path(__file__).resolve().parents[1]
 if str(HERE) not in sys.path:
@@ -47,6 +53,7 @@ class VoteTests(unittest.TestCase):
         sam, model = [box("referee", 0, 0)], [box("player", 0, 0)]
         self.assertEqual(label_vote.vote(sam, model, {"player", "referee"}, set())[0]["disputed"], "role")
         self.assertNotIn("disputed", label_vote.vote(sam, model, {"player"}, {"player"})[0])
+        self.assertNotIn("disputed", label_vote.vote(sam, model, {"player"}, set())[0])  # never learned "referee"
 
     def test_the_majority_wins(self):
         one = box("ball", 0, 0, disputed="found-by-one", votes={"sam3": False, "model": True})
@@ -215,6 +222,53 @@ class RunTests(unittest.TestCase):
         asked, _ = self.qwen({"is_ball": False})
         self.assertEqual(len(asked), 1)
         self.assertEqual(self.frame()["annotations"], [mine, old])
+
+    def dressed(self, *lefts):
+        """People on the image in a grey shirt and black trousers; returns them as detections."""
+        path = self.root / "frames" / "a.jpg"
+        image = Image.new("RGB", (400, 200), (30, 120, 40))
+        draw = ImageDraw.Draw(image)
+        for x in lefts:
+            draw.rectangle((x, 50, x + 30, 105), fill=(128, 128, 128))
+            draw.rectangle((x, 106, x + 30, 150), fill=(10, 10, 10))
+        image.save(path, quality=95)
+        return [((x, 50, x + 30, 150), 0.8, "player") for x in lefts]
+
+    @unittest.skipUnless(HAS_OPENCV, "OpenCV is not installed in this environment")
+    def test_clothing_makes_a_player_a_referee(self):
+        rows = [*self.dressed(50), ((200, 50, 230, 150), 0.8, "player")]
+        self.write(vote=False)
+        self.detect(rows, final=True)
+        self.assertEqual(sorted(item["category"] for item in self.frame()["annotations"]), ["player", "referee"])
+        self.write(vote=False)  # a model trained on referees decides itself
+        self.detect(rows, known=("ball", "player", "referee"), final=True)
+        self.assertEqual([item["category"] for item in self.frame()["annotations"]], ["player", "player"])
+
+    @unittest.skipUnless(HAS_OPENCV, "OpenCV is not installed in this environment")
+    def test_a_whole_team_in_grey_and_black_stays_players(self):
+        self.write(vote=False)
+        self.detect(self.dressed(20, 100, 180, 260), final=True)
+        self.assertEqual([item["category"] for item in self.frame()["annotations"]], ["player"] * 4)
+
+    @unittest.skipUnless(HAS_OPENCV, "OpenCV is not installed in this environment")
+    def test_clothing_against_sam_is_settled_by_qwen(self):
+        rows = self.dressed(50)
+        self.write()
+        self.sam(self.PLAYER_SAM)
+        self.detect(rows)
+        box = self.frame()["annotations"][0]
+        self.assertEqual((box["category"], box["disputed"]), ("player", "role"))  # a hint, it overrules nobody
+        self.qwen({"role": "referee"})
+        self.assertEqual([item["category"] for item in self.frame()["annotations"]], ["referee"])
+
+    @unittest.skipUnless(HAS_OPENCV, "OpenCV is not installed in this environment")
+    def test_other_clothing_does_not_question_sams_referee(self):
+        self.write()
+        self.sam({"referee": [((50, 50, 80, 150), 0.9)]})
+        self.detect([self.PLAYER])
+        box = self.frame()["annotations"][0]
+        self.assertEqual(box["category"], "referee")
+        self.assertNotIn("disputed", box)
 
     def test_the_field_outline_filters_people_not_balls(self):
         self.write(outline=[[0, 0.5], [0.5, 0.5], [0.5, 1], [0, 1]])
