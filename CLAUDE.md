@@ -1,0 +1,41 @@
+# Reco Trainer AI – notes for Claude
+
+## Rules
+- **No personal data in git**: no user names, e-mail addresses, absolute local paths (`/Users/...`,
+  `/Volumes/...`, `C:\Users\...`), tester names, or machine-specific settings. Check `git diff --cached`
+  before every commit. Stage files by name, never `git add -A`.
+- Local-only files that must never be committed: dev start scripts for private ports
+  (`Start Reco Trainer AI (*).command`), `*.pid` files, handoff notes with local paths.
+- Work on a feature branch, not on `main`. One logical step per commit.
+
+## Checks before a commit (from the repo root)
+- Python: `python3 -m unittest discover -s cross-platform/tests -p "test_*.py"` (needs Pillow and numpy;
+  use a throw-away venv outside the repo).
+- Frontend, in `cross-platform/`: `npm ci && npx tsc --noEmit && npx vite build`.
+- In an old Linux Python (3.10) some tests fail for environment reasons only; compare with the unchanged repo.
+
+## Layout and traps
+- `cross-platform/local_worker.py`: loopback HTTP server and job manager. **Started as a script**
+  (`python local_worker.py`), so it runs as `__main__`. A module that does `import local_worker` would load a
+  second copy with its own `STATE`. Do not create import cycles with it.
+- `cross-platform/ml_worker.py`: runs as a subprocess inside the ML venv. Modules it imports may only use
+  packages that venv has; keep heavy imports out of module level.
+- **Shipped Python files are listed by hand in two places**: `Dockerfile` and `scripts/build-payload.sh`
+  (checked by `tests/test_launcher_contract.py`). Add every new module to all three.
+  `scripts/package-platforms.sh` instead copies the whole folder with rsync, so untracked local files in
+  `cross-platform/` end up in the release zips: remove them or add an `--exclude` before packaging.
+- Tests patch names directly on `local_worker` (about 85 `mock.patch` calls, mostly `run_logged`, `ml_venv`,
+  `STATE`, `find_ml_worker`). Moving a function to another module breaks those patches unless the name stays
+  importable from `local_worker` and callers still look it up there.
+- SAM 3 runs in its own venv (must not break RF-DETR training). Its weights are under Meta's SAM License:
+  opt-in in the dialog, never bundled. Everything else is Apache/MIT.
+
+## Refactoring plan (clean up the two big files)
+1. Step 0 (done): `worker_base.py` holds what works without `STATE` (files, cancel, child processes, Python
+   environments). It must never import `local_worker`.
+   Next: `STATE`, `localized`, `run_logged`, `find_ml_worker`, `system_python` all depend on `STATE`, so
+   `LocalState` has to move before the sections below can leave `local_worker.py`.
+2. Then move sections out one per commit: ML labeling (~450 lines), AMD/ROCm on Windows.
+3. In `ml_worker.py`: model registry, dataset export, consistency check.
+4. Last: split the long functions (`Handler`, `ml_action`, `train`).
+Each step: tests, `tsc` and the build must be green before committing. Pure moves must not change behaviour.
