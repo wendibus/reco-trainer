@@ -152,6 +152,19 @@ class RunTests(unittest.TestCase):
         self.assertEqual(frame["annotations"][0]["disputed"], "found-by-one")
         self.assertEqual(frame["reviewFlags"], [label_vote.FLAG])
 
+    def test_small_spectators_do_not_make_a_confirmed_ball_implausible(self):
+        crowd = [((20 + 30 * i, 10, 30 + 30 * i, 35), 0.6, "player") for i in range(5)]
+        ball = ((200, 60, 240, 100), 0.95, "ball")
+        self.write()
+        self.sam({"ball": [(ball[0], 0.9)]})
+        self.detect([*crowd, ball])
+        kept = next(item for item in self.frame()["annotations"] if item["category"] == "ball")
+        self.assertEqual(kept["votes"], {"sam3": True, "model": True})
+        self.write()
+        self.sam({})
+        self.detect([*crowd, ball])  # nobody confirms it: still dropped
+        self.assertNotIn("ball", [item["category"] for item in self.frame()["annotations"]])
+
     def test_qwen_is_not_started_when_all_agree(self):
         self.write()
         self.sam(self.PLAYER_SAM)

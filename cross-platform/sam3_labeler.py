@@ -569,29 +569,34 @@ class Region:
             ImageDraw.Draw(mask).polygon(self.polygon, fill=255)
             self.image = Image.composite(self.image, Image.new("RGB", self.image.size, MASK_GRAY), mask)
 
-    def finish(self, frame: dict[str, Any], detections: list[tuple[Box, float, str]]) -> list[dict[str, Any]]:
+    def finish(self, frame: dict[str, Any], detections: list[tuple[Box, float, str]], confirmed: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """Filters detections (in region coordinates) and returns them as boxes of the stored image;
+        confirmed: boxes another method found. The size check is a guess from the people in the image
+        (spectators far away make a real ball look too big), so it never drops what both found;
         stores the cut-out when the run asks for it and that has not happened yet."""
         info = frame["mlLabeling"]
         x, y, w, h = self.box
+        offset, limit = ((0.0, 0.0), (float(w), float(h))) if info.get("crop") else ((float(x), float(y)), (float(self.image_size[0]), float(self.image_size[1])))
         if self.polygon:
             detections = keep_inside(detections, self.polygon)
-        detections, dropped = plausible(detections, w, h)
-        info["implausible"] = int(info.get("implausible") or 0) + dropped
+        likely, _dropped = plausible(detections, w, h)
+        likely += [
+            item for item in detections if item not in likely
+            and any(label_vote.similarity(box, other) > 0 for box in to_annotations([item], offset, limit) for other in confirmed or [])
+        ]
+        info["implausible"] = int(info.get("implausible") or 0) + len(detections) - len(likely)
+        detections = likely
         outline = info.get("outline")
         if outline:
             width, height = self.image_size
             points = [(float(px) * width - x, float(py) * height - y) for px, py in outline]
             detections = on_field(detections, points, 0.005 * math.hypot(width, height))
-        if info.get("crop") and not info.get("done"):
+        if not info.get("crop"):
+            info["region"] = [x, y, w, h]
+        elif not info.get("done"):
             self.image.save(self.path, quality=95)
             frame["width"], frame["height"] = w, h
-            offset, limit = (0.0, 0.0), (float(w), float(h))
             info["region"] = [x, y, w, h]
-        else:
-            offset, limit = (float(x), float(y)), (float(self.image_size[0]), float(self.image_size[1]))
-            if not info.get("crop"):
-                info["region"] = [x, y, w, h]
         boxes = [{**box, "labelRun": info.get("run")} for box in to_annotations(detections, offset, limit)]
         return new_boxes(frame, boxes)
 

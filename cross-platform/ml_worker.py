@@ -2840,10 +2840,10 @@ def ml_label_detect(args: argparse.Namespace) -> None:
     for index, frame in enumerate(frames, start=1):
         info = frame["mlLabeling"]
         after_sam = bool(info.get("done"))
-        model_boxes = sam3_labeler.Region(project_root, frame).finish(frame, found[frame["id"]])
+        sam_boxes = [box for box in frame.get("annotations", []) if box.get("labelRun") == args.run]
+        model_boxes = sam3_labeler.Region(project_root, frame).finish(frame, found[frame["id"]], confirmed=sam_boxes)
         if after_sam:
             others = [box for box in frame.get("annotations", []) if box.get("labelRun") != args.run]
-            sam_boxes = [box for box in frame.get("annotations", []) if box.get("labelRun") == args.run]
             run_boxes = label_vote.vote(sam_boxes, model_boxes, known, generic)
             info["voted"] = bool(detectors)
         else:
