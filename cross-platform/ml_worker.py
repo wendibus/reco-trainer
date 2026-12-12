@@ -2742,6 +2742,134 @@ def consistency_check(args: argparse.Namespace) -> None:
     print(json.dumps(summary, ensure_ascii=False))
 
 
+def ml_label_verify(args: argparse.Namespace) -> None:
+    """Second check of an ML-labeling run (sam3_labeler.py) with the app-managed VLM: every box
+    of the run is shown to the VLM as a crop with a red rectangle. People get their role
+    (player/goalkeeper/referee) confirmed or corrected, spectators and coaches are removed, a
+    "ball" that is none is removed. Changed images are flagged for review."""
+    import tempfile
+    import vlm
+    from PIL import Image, ImageDraw
+    import sam3_labeler
+
+    project_root = Path(args.project).resolve()
+    document = require_project(project_root, args.language)
+    sport = str(document.get("sport") or "basketball")
+    roles = sport_categories(sport)
+    chosen = [item for item in str(getattr(args, "categories", "") or "").split(",") if item]
+    if chosen:
+        # Only the classes chosen for this run: with just "player", Qwen must not turn players into
+        # referees or goalkeepers (it still removes spectators, coaches and non-people).
+        roles = [role for role in roles if role in chosen]
+    frames = [frame for frame in document.get("frames", []) if (frame.get("mlLabeling") or {}).get("run") == args.run and frame["mlLabeling"].get("done") and not frame["mlLabeling"].get("vlm")]
+    jobs = [(frame, box) for frame in frames for box in frame.get("annotations", []) if box.get("source") == "auto" and (box.get("category") in sam3_labeler.PERSON_CATEGORIES or box.get("category") in sam3_labeler.SMALL_CATEGORIES)]
+    if not jobs:
+        emit(localized(args.language, "Zweitprüfung: keine Boxen zu prüfen.", "Second check: no boxes to check."))
+        print(json.dumps({"checked": 0, "removed": 0, "relabelled": 0}), flush=True)
+        return
+    size_gb = registry_model(args.vlm_model, args.language).get("bytes", 0) / 1e9
+    emit(localized(
+        args.language,
+        f"Prüfe den VLM-Server und {args.vlm_model} – beim ersten Mal werden etwa {size_gb:.0f} GB geladen …",
+        f"Checking the VLM server and {args.vlm_model} – the first time about {size_gb:.0f} GB are downloaded …",
+    ))
+    binary, model, mmproj, _coordinates = prepare_vlm(project_root, args.vlm_model, args.language)
+    emit(localized(args.language, f"Starte den lokalen VLM-Server ({args.vlm_model}) …", f"Starting the local VLM server ({args.vlm_model}) …"))
+    checked = removed = relabelled = 0
+    touched: dict[str, dict[str, int]] = {}
+    entry = registry_model(args.vlm_model, args.language)
+    server_options = {"extra_args": list(entry.get("serverArgs") or []), "start_timeout": float(entry.get("startTimeout") or 300)}
+    if getattr(args, "offload_experts", False):
+        # Graphics card too small for the whole mixture-of-experts model: the experts stay in system
+        # memory (only ~3B parameters are active per token), attention runs on the card.
+        server_options["extra_args"] += ["--cpu-moe"]
+        server_options["start_timeout"] = max(server_options["start_timeout"], 1800.0)
+    with tempfile.TemporaryDirectory(prefix="reco-verify-") as temporary, vlm.LlamaServer(binary, model, mmproj, **server_options) as server:
+        report_vlm_fallback(server)
+        crop_path = Path(temporary) / "crop.jpg"
+        images: dict[str, Any] = {}
+        decisions: dict[str, str | None] = {}
+        for index, (frame, box) in enumerate(jobs, start=1):
+            print(f"RECO_PROGRESS {index} {len(jobs)}", flush=True)
+            if frame["id"] not in images:
+                images.clear()
+                with Image.open(project_root / frame["relativePath"]) as opened:
+                    images[frame["id"]] = opened.convert("RGB")
+            image = images[frame["id"]]
+            x1, y1, x2, y2 = sam3_labeler.verify_crop_box(box, image.width, image.height)
+            crop = image.crop((x1, y1, x2, y2))
+            scale = max(1.0, 336 / max(1, min(crop.size)))
+            if scale > 1:
+                crop = crop.resize((round(crop.width * scale), round(crop.height * scale)))
+            ImageDraw.Draw(crop).rectangle(
+                [(box["x"] - x1) * scale, (box["y"] - y1) * scale, (box["x"] + box["width"] - x1) * scale, (box["y"] + box["height"] - y1) * scale],
+                outline=(255, 0, 0), width=max(2, round(2 * scale)),
+            )
+            crop.save(crop_path, quality=92)
+            try:
+                answer = vlm.parse_json_answer(vlm.ask_image(server.url, crop_path, sam3_labeler.verify_prompt(box["category"], sport, roles), max_tokens=60))
+            except (OSError, ValueError, KeyError) as error:
+                emit(localized(args.language, f"VLM-Antwort unbrauchbar, Box bleibt: {error}", f"Unusable VLM answer, box kept: {error}"))
+                continue
+            checked += 1
+            decisions[box["id"]] = sam3_labeler.verify_decision(box["category"], answer, roles)
+            if index % 10 == 0 or index == len(jobs):
+                emit(localized(args.language, f"Zweitprüfung: {index}/{len(jobs)} Boxen", f"Second check: {index}/{len(jobs)} boxes"))
+    for frame in frames:
+        kept = []
+        stats = touched.setdefault(frame["id"], {"checked": 0, "removed": 0, "relabelled": 0})
+        for box in frame.get("annotations", []):
+            if box.get("id") not in decisions:
+                kept.append(box)
+                continue
+            stats["checked"] += 1
+            decision = decisions[box["id"]]
+            if decision is None:
+                stats["removed"] += 1
+                continue
+            if decision != box["category"]:
+                box["previousCategory"] = box["category"]
+                box["category"] = decision
+                stats["relabelled"] += 1
+            kept.append(box)
+        limits = frame["mlLabeling"].get("limits") or {}
+        if limits:
+            # More referees/goalkeepers than can be on the field: the VLM mistook players for them.
+            # The least confident relabels go back to what SAM 3 said before anything is removed.
+            for category, limit in limits.items():
+                inside = [box for box in kept if box.get("category") == category]
+                surplus = len(inside) - limit
+                if surplus <= 0:
+                    continue
+                relabelled_here = sorted((box for box in inside if box.get("previousCategory")), key=lambda box: float(box.get("confidence") or 0))
+                for box in relabelled_here[:surplus]:
+                    box["category"] = box.pop("previousCategory")
+                    stats["relabelled"] -= 1
+            run_boxes = [box for box in kept if box.get("id") in decisions]
+            other_boxes = [box for box in kept if box.get("id") not in decisions]
+            run_boxes, cut = sam3_labeler.apply_limits(run_boxes, limits, lambda box: str(box.get("category")), lambda box: float(box.get("confidence") or 0))
+            kept = [*other_boxes, *run_boxes]
+            if cut:
+                stats["removed"] += cut
+                frame["reviewFlags"] = [*[flag for flag in frame.get("reviewFlags", []) if flag != "over-limit"], "over-limit"]
+        for box in kept:
+            box.pop("previousCategory", None)
+        frame["annotations"] = kept
+        frame["mlLabeling"]["vlm"] = {"model": args.vlm_model, **stats}
+        if stats["removed"] or stats["relabelled"]:
+            frame["reviewFlags"] = [*[flag for flag in frame.get("reviewFlags", []) if flag != "vlm-issue"], "vlm-issue"]
+        removed += stats["removed"]
+        relabelled += stats["relabelled"]
+    document["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    atomic_json(project_file(project_root), document)
+    emit(localized(
+        args.language,
+        f"Zweitprüfung ({args.vlm_model}): {checked} Boxen geprüft, {removed} entfernt, {relabelled} umbenannt.",
+        f"Second check ({args.vlm_model}): {checked} boxes checked, {removed} removed, {relabelled} relabelled.",
+    ))
+    print(json.dumps({"checked": checked, "removed": removed, "relabelled": relabelled}), flush=True)
+
+
 def consistency_suggest(args: argparse.Namespace) -> None:
     """Run only the second detector over the frames a consistency check already flagged and
     store its suggestions, without changing any flag - for results of a check that ran
@@ -4927,7 +5055,17 @@ def download_archive(entry: dict[str, Any], target: Path, language: str) -> Path
     """A runtime archive (llama-server build or its CUDA runtime), checked, unpacked into target."""
     marker = completion_marker(target, entry["id"])
     if marker.is_file():
-        return target
+        try:
+            installed = marker.read_text(encoding="utf-8").strip()
+        except OSError:
+            installed = ""
+        if installed == entry["sha256"]:
+            return target
+        # An older build (the registry moved on to a newer llama.cpp): replace it. A runtime that
+        # is unpacked into another build's folder (installInto) is only unpacked again on top.
+        marker.unlink(missing_ok=True)
+        if not entry.get("installInto"):
+            shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True, exist_ok=True)
     archive_path = target / f".{entry['id']}.{entry['archive']}"
     try:
@@ -6402,6 +6540,15 @@ def build_parser() -> argparse.ArgumentParser:
     consistency_parser.add_argument("--tier", choices=["auto", "strong", "medium", "weak"], default="auto")
     consistency_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
     consistency_parser.set_defaults(func=consistency_check)
+    verify_parser = commands.add_parser("ml-label-verify")
+    verify_parser.add_argument("--project", required=True)
+    verify_parser.add_argument("--run", required=True)
+    verify_parser.add_argument("--vlm-model", choices=["qwen4-35b-a3b-vlm", "qwen3.6-35b-a3b-vlm", "qwen3.5-9b-vlm", "qwen3.5-4b-vlm"], default="qwen4-35b-a3b-vlm")
+    verify_parser.add_argument("--offload-experts", action="store_true", help="keep the experts of a MoE VLM in system memory (small graphics cards)")
+    verify_parser.add_argument("--categories", default="", help="the classes chosen for this run, comma separated; empty: all of the sport")
+    verify_parser.add_argument("--language", default="de")
+    verify_parser.set_defaults(func=ml_label_verify)
+
     suggest_parser = commands.add_parser("consistency-suggest")
     suggest_parser.add_argument("--project", required=True)
     suggest_parser.add_argument("--iou", type=float, default=0.5)

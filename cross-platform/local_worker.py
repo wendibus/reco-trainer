@@ -33,6 +33,7 @@ import amd_training  # standard library only: RF-DETR training on AMD cards with
 import dataset_split  # standard library only: which images train, validate and test
 import field_geometry  # standard library only: field outline per video
 import model_hub  # standard library only at module level
+import sam3_labeler  # standard library only at module level: ML labeling with SAM 3
 import teachers  # standard library only at module level: hardware tiers
 import vlm  # standard library only: the app-managed VLM (llama-server + Qwen3.5)
 import yolo_training  # standard library only at import; installs Ultralytics on request
@@ -874,22 +875,29 @@ def freeze_ground_truth() -> dict:
     return benchmark_snapshot(root)
 
 
-def choose_video_folder(*, expansion: bool = False, labels: bool = False) -> Path:
+def choose_video_folder(*, expansion: bool = False, labels: bool = False, ml_labeling: bool = False) -> Path:
     """Native folder picker. labels=True picks a folder of images with YOLO-txt
     or COCO labels for "Import labels" instead of a video folder."""
     if labels:
         configured_folder = os.environ.get("RECO_LABEL_FOLDER")
     elif expansion:
         configured_folder = os.environ.get("RECO_EXPANSION_FOLDER") or os.environ.get("RECO_TEST_EXPANSION_FOLDER")
+    elif ml_labeling:
+        configured_folder = os.environ.get("RECO_ML_LABELING_FOLDER")
     else:
         configured_folder = os.environ.get("RECO_VIDEO_FOLDER") or os.environ.get("RECO_TEST_FOLDER")
-    dialog_title = "Select folder with images and YOLO or COCO labels" if labels else "Select folder with new sports videos" if expansion else "Select working folder"
+    dialog_title = "Select the folder with the video for ML labeling" if ml_labeling else "Select folder with images and YOLO or COCO labels" if labels else "Select folder with new sports videos" if expansion else "Select working folder"
     prompt = localized(
         "Ordner mit Bildern und YOLO- oder COCO-Labels auswählen",
         "Select a folder with images and YOLO or COCO labels",
         "Selecciona una carpeta con imágenes y etiquetas YOLO o COCO",
         "Sélectionnez un dossier avec des images et des annotations YOLO ou COCO",
     ) if labels else localized(
+        "Ordner mit dem Video für das ML-Labeling auswählen",
+        "Select the folder with the video for ML labeling",
+        "Selecciona la carpeta con el vídeo para el etiquetado ML",
+        "Sélectionnez le dossier contenant la vidéo pour l’annotation ML",
+    ) if ml_labeling else localized(
         "Ordner mit neuen, noch nicht verwendeten Sportvideos auswählen" if expansion else "Arbeitsordner mit Videos, Bildern oder Datensätzen auswählen",
         "Select a folder with new, not yet used sports videos" if expansion else "Select a working folder with videos, images or datasets",
         "Selecciona una carpeta con vídeos deportivos nuevos aún no usados" if expansion else "Selecciona una carpeta con vídeos deportivos",
@@ -1213,6 +1221,7 @@ def extract_frames_for_video(
     pattern = output_dir / f"{prefix}-%06d.jpg"
     if section:
         start, length, rate = section
+        end = start + length
         command = (
             [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(video),
              "-vf", f"fps={rate:.8f}",
@@ -1221,6 +1230,7 @@ def extract_frames_for_video(
             [str(apple_extractor), str(video), str(output_dir), prefix, str(target_count), f"{start:.3f}", f"{1 / rate:.6f}"]
         )
     else:
+        start, end = 0.0, duration
         rate = max(target_count / duration, 1 / max(duration, 1.0))
         command = (
             [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video),
@@ -1229,9 +1239,28 @@ def extract_frames_for_video(
             if ffmpeg else
             [str(apple_extractor), str(video), str(output_dir), prefix, str(target_count)]
         )
+    # Frames more than two seconds apart: seek to each one instead of decoding the whole stretch
+    # through an fps filter. For a long 4K HEVC video that meant decoding every frame on the CPU to
+    # keep a few dozen of them. Dense sections (tracking simulation) still decode in one go.
+    seek_each = bool(ffmpeg) and 1 / rate >= 2.0
     # Both extractors write the frames one by one, so counting them gives the progress.
     tick = (lambda: on_frames(sum(1 for _ in output_dir.glob(f"{prefix}-*.jpg")))) if on_frames else None
-    returncode, stderr = run_extraction_command(command, tick)
+    if seek_each:
+        # Same timestamps as the fps filter gave: frame i (from 1) at start + (i - 1) / rate.
+        returncode, stderr = 0, ""
+        for index in range(target_count):
+            at = start + index / rate
+            if at >= min(end, duration):
+                break
+            frame_command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{at:.3f}", "-i", str(video),
+                             "-frames:v", "1", "-q:v", "2", str(output_dir / f"{prefix}-{index + 1:06d}.jpg")]
+            returncode, stderr = run_extraction_command(frame_command, tick)
+            if returncode != 0:
+                break
+            if tick:
+                tick()
+    else:
+        returncode, stderr = run_extraction_command(command, tick)
     if returncode != 0:
         raise RuntimeError(f"{failure_message}: {video.name}\n{stderr.strip()}")
     generated = sorted(output_dir.glob(f"{prefix}-*.jpg"))
@@ -1590,6 +1619,457 @@ def expand_dataset(folder: Path, payload: dict, held_out: bool = False) -> None:
     except Exception as error:
         STATE.append_log(str(error))
         STATE.update(operation="error", busy=False, detail=None, error=str(error), message=localized("Datensatzerweiterung fehlgeschlagen.", "Dataset expansion failed.", "La ampliación del conjunto de datos falló.", "L’extension du jeu de données a échoué."))
+
+
+# --- ML labeling with SAM 3 ---------------------------------------------------------------------
+# "ML labeling" takes one video from a folder the user picks, a rectangle of the image the user
+# draws on a preview and a number of images: it extracts that many evenly spaced images, cuts
+# them to the rectangle (or keeps the whole image and only labels inside it) and lets SAM 3 draw
+# the boxes from short text prompts per class. The images land in the review queue like the ones
+# of "Extend dataset". SAM 3 runs in its own environment (sam3_venv) after the user accepted
+# Meta's SAM License; nothing is installed or downloaded before that.
+
+ML_LABELING: dict = {"folder": None, "videos": []}
+ML_LABELING_MAX_VIDEOS = 50
+ML_LABELING_MAX_IMAGES = 500
+SAM3_LABELER = BASE_DIR / "sam3_labeler.py"
+
+
+def sam3_venv(root: Path) -> Path:
+    shared = shared_ml_env_dir()
+    return shared / "sam3-venv" if shared is not None else root / ".runtime" / "sam3-venv"
+
+
+def sam3_license_file() -> Path | None:
+    base = vlm.app_data_dir()
+    return base / "sam3-license.json" if base is not None else None
+
+
+def sam3_license_accepted() -> bool:
+    path = sam3_license_file()
+    if path is None:
+        return bool(ML_LABELING.get("licenseAccepted"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("accepted") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def remember_sam3_license() -> None:
+    ML_LABELING["licenseAccepted"] = True
+    path = sam3_license_file()
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(path, {"accepted": True, "license": "SAM License (Meta)", "acceptedAt": utc_now()})
+    except OSError:
+        pass
+
+
+def sam3_ready(python: Path) -> bool:
+    try:
+        return subprocess.run([str(python), str(SAM3_LABELER), "check"], capture_output=True, timeout=300).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def ensure_sam3(root: Path) -> Path:
+    """The Python of the SAM 3 environment, created and filled on first use."""
+    venv = sam3_venv(root)
+    python = venv_python_path(venv)
+    gpu_name = detect_nvidia_gpu_name() if os.name == "nt" else None
+    if python.is_file() and sam3_ready(python):
+        if gpu_name:
+            # An environment from an earlier run may hold a CPU build of torch (see below): repair it.
+            ensure_cuda_torch(python)
+        return python
+    STATE.update(message=localized(
+        "Installiere SAM 3 (einmalig, kann einige Minuten dauern) …", "Installing SAM 3 (once, may take a few minutes) …",
+        "Instalando SAM 3 (una sola vez, puede tardar unos minutos) …", "Installation de SAM 3 (une seule fois, peut prendre quelques minutes) …",
+    ))
+    if not python.is_file():
+        venv.parent.mkdir(parents=True, exist_ok=True)
+        run_logged([str(system_python()), "-m", "venv", str(venv)])
+    run_logged([str(python), "-m", "pip", "install", "--upgrade", "pip"])
+    requirements = sam3_labeler.requirements()
+    if gpu_name and "torch" in requirements:
+        # As in "Set up ML": PyPI only has CPU builds of torch for Windows. cu128 runs on the
+        # RTX 50 series (Blackwell), which cu121 cannot use.
+        run_logged([str(python), "-m", "pip", "install", "torch", "torchvision", "--index-url", "https://download.pytorch.org/whl/cu128"])
+        # Leave torch/torchvision out of the --upgrade below: PyPI's newer CPU build would replace
+        # the CUDA build just installed.
+        requirements = [package for package in requirements if package not in {"torch", "torchvision"}]
+    run_logged([str(python), "-m", "pip", "install", "--upgrade", *requirements])
+    if gpu_name:
+        ensure_cuda_torch(python)  # safety net if a dependency still pulled in a CPU build
+    if not sam3_ready(python):
+        raise RuntimeError(localized(
+            "SAM 3 konnte nicht eingerichtet werden. Details stehen im Protokoll.", "SAM 3 could not be set up. See the log for details.",
+            "No se pudo configurar SAM 3. Los detalles están en el registro.", "SAM 3 n’a pas pu être installé. Voir le journal pour les détails.",
+        ))
+    return python
+
+
+# Memory the second-check VLM needs on the graphics side (model + projector + some context), GB.
+VLM_NEEDS_GB = {"qwen4-35b-a3b-vlm": 28.0, "qwen3.6-35b-a3b-vlm": 25.0, "qwen3.5-9b-vlm": 8.0, "qwen3.5-4b-vlm": 4.5}
+
+
+def recommended_vlm_models(memory_gb: float | None = None, vram_gb: float | None = None, apple: bool | None = None) -> list[str]:
+    """The VLM choices with the largest one that fits first. On Apple silicon the graphics part may
+    use about 75 % of the unified memory; on other computers the card's own memory counts (a model
+    that does not fit there would crawl on the CPU)."""
+    if apple is None:
+        apple = sys.platform == "darwin" and platform.machine() == "arm64"
+    if apple:
+        if memory_gb is None:
+            memory_gb = hardware_summary().get("memoryGB")
+        budget = float(memory_gb or 0) * 0.75
+    else:
+        budget = float((nvidia_vram_gb() if vram_gb is None else vram_gb) or 0)
+    fitting = [model for model in sam3_labeler.VLM_MODELS if VLM_NEEDS_GB.get(model, 99) <= budget]
+    rest = [model for model in sam3_labeler.VLM_MODELS if model not in fitting]
+    return fitting + rest if fitting else ["qwen3.5-4b-vlm", *[model for model in sam3_labeler.VLM_MODELS if model != "qwen3.5-4b-vlm"]]
+
+
+MOE_VLMS = {"qwen4-35b-a3b-vlm", "qwen3.6-35b-a3b-vlm"}
+
+
+def vlm_needs_offload(model: str, vram_gb: float | None = None, apple: bool | None = None) -> bool:
+    """A mixture-of-experts VLM on a graphics card that cannot hold it (e.g. 16 GB): run it with the
+    experts in system memory instead of not at all. Apple silicon shares its memory, so never there."""
+    if apple is None:
+        apple = sys.platform == "darwin" and platform.machine() == "arm64"
+    if apple or model not in MOE_VLMS:
+        return False
+    vram = nvidia_vram_gb() if vram_gb is None else vram_gb
+    return bool(vram) and float(vram) < VLM_NEEDS_GB.get(model, 0)
+
+
+def ml_labeling_extractors(root: Path) -> tuple[str | None, Path | None]:
+    ffmpeg = shutil.which("ffmpeg")
+    apple_extractor = native_frame_extractor(root) if not ffmpeg or not shutil.which("ffprobe") else None
+    return ffmpeg, apple_extractor
+
+
+def ml_labeling_select(payload: dict) -> dict:
+    """Folder dialog, then the videos in it (name, length, size) for the dialog.
+
+    Works without a prepared project: when no project is open yet, the chosen folder becomes the
+    working folder and an empty project is created in it (as "Prepare" does for a folder of
+    images), so ML labeling can be the very first step."""
+    root = STATE.project_root
+    project = STATE.project
+    if root is None or project is None:
+        sport = str(payload.get("sport") or "basketball")
+        folder = STATE.selected_folder if STATE.selected_folder and STATE.selected_folder.is_dir() else choose_video_folder(ml_labeling=True)
+        root = project_root_for(folder)
+        project = load_project(root)
+        if project is None:
+            start_empty_project(folder, root, sport if sport in SPORT_CATEGORIES else "basketball")
+            project = STATE.project
+        STATE.update(selected_folder=folder, folder_empty=False, project_root=root, project=project, operation="selected", error=None, message=localized(
+            f"Arbeitsordner {folder.name} ist bereit für das ML-Labeling.", f"Working folder {folder.name} is ready for ML labeling.",
+            f"La carpeta de trabajo {folder.name} está lista para el etiquetado ML.", f"Le dossier de travail {folder.name} est prêt pour l’annotation ML.",
+        ))
+    else:
+        folder = choose_video_folder(ml_labeling=True)
+    videos = discover_videos(folder)[:ML_LABELING_MAX_VIDEOS]
+    if not videos:
+        raise RuntimeError(localized("In diesem Ordner liegt kein Video (.mp4, .mov, .m4v).", "There is no video (.mp4, .mov, .m4v) in this folder.", "No hay ningún vídeo (.mp4, .mov, .m4v) en esta carpeta.", "Ce dossier ne contient aucune vidéo (.mp4, .mov, .m4v)."))
+    _ffmpeg, apple_extractor = ml_labeling_extractors(root)
+    infos = []
+    for video in videos:
+        duration, width, height = media_info(video, apple_extractor)
+        infos.append((video, duration, width, height))
+    shutil.rmtree(root / ".runtime" / "ml-labeling", ignore_errors=True)
+    ML_LABELING.update(folder=folder, videos=infos)
+    sport = str(project.get("sport") or "basketball")
+    return {
+        "folder": str(folder),
+        "videos": [{"index": index, "name": video.name, "duration": duration, "width": width, "height": height} for index, (video, duration, width, height) in enumerate(infos)],
+        "categories": list(SPORT_CATEGORIES.get(sport, SPORT_CATEGORIES["basketball"])),
+        "prompts": sam3_labeler.default_prompts(sport),
+        "backend": sam3_labeler.backend_name(), "model": sam3_labeler.model_id(),
+        "models": {"accurate": sam3_labeler.model_id(quality="accurate"), "sam3": sam3_labeler.model_id(quality="sam3"), "fast": sam3_labeler.model_id(quality="fast")},
+        "thresholds": sam3_labeler.default_thresholds(list(SPORT_CATEGORIES.get(sport, SPORT_CATEGORIES["basketball"]))),
+        "vlmModels": recommended_vlm_models(), "squadLimits": sam3_labeler.squad_limits(sport), "mlReady": venv_python_path(ml_venv(root)).is_file(),
+        "licenseAccepted": sam3_license_accepted(), "licenseUrl": sam3_labeler.LICENSE_URL,
+        "maxImages": ML_LABELING_MAX_IMAGES, "projectCreated": not (project.get("frames") or []),
+    }
+
+
+def ml_labeling_video(index: object) -> tuple[Path, float, int, int]:
+    try:
+        video, duration, width, height = ML_LABELING["videos"][int(index)]
+    except (TypeError, ValueError, IndexError):
+        raise RuntimeError(localized("Bitte zuerst einen Ordner mit einem Video wählen.", "Choose a folder with a video first.", "Primero elige una carpeta con un vídeo.", "Choisissez d’abord un dossier contenant une vidéo.")) from None
+    if not video.is_file():
+        raise RuntimeError(localized(f"Das Video ist nicht mehr vorhanden: {video.name}", f"The video is no longer there: {video.name}", f"El vídeo ya no está: {video.name}", f"La vidéo n’est plus là : {video.name}"))
+    return video, duration, width, height
+
+
+def ml_labeling_preview(index: object, position: object) -> Path:
+    """One full-resolution image of the video at position (0..1 of its length), cached."""
+    root = STATE.project_root
+    if root is None:
+        raise RuntimeError("no project")
+    video, duration, width, height = ml_labeling_video(index)
+    try:
+        share = min(0.98, max(0.0, float(position)))
+    except (TypeError, ValueError):
+        share = 0.5
+    folder = root / ".runtime" / "ml-labeling"
+    folder.mkdir(parents=True, exist_ok=True)
+    prefix = f"preview-{int(index)}-{int(share * 1000):04d}"
+    existing = sorted(folder.glob(f"{prefix}-*.jpg"))
+    if existing:
+        return existing[0]
+    ffmpeg, apple_extractor = ml_labeling_extractors(root)
+    generated, *_rest = extract_frames_for_video(
+        video, duration, width, height, 1, folder, prefix, ffmpeg, apple_extractor,
+        localized("Vorschau fehlgeschlagen", "Preview failed", "La vista previa falló", "L’aperçu a échoué"),
+        section=(share * duration, max(1.0, min(2.0, duration - share * duration)), 1.0),
+    )
+    if not generated:
+        raise RuntimeError(localized("Aus dem Video ließ sich kein Bild lesen.", "No image could be read from the video.", "No se pudo leer ninguna imagen del vídeo.", "Aucune image n’a pu être lue dans la vidéo."))
+    return generated[0]
+
+
+def drop_unfinished_ml_frames(root: Path, run: str, prefix: str) -> int:
+    """After a cancel or an error: keep what SAM 3 has finished, remove the rest of this run."""
+    project = load_project(root)
+    kept = 0
+    if project is not None:
+        frames = []
+        for frame in project.get("frames", []):
+            info = frame.get("mlLabeling") or {}
+            if info.get("run") == run and not info.get("done"):
+                (root / frame["relativePath"]).unlink(missing_ok=True)
+                continue
+            if info.get("run") == run:
+                kept += 1
+            frames.append(frame)
+        project["frames"] = frames
+        project["updatedAt"] = utc_now()
+        atomic_json(root / "project.json", project)
+        STATE.update(project=project)
+    known = {frame.get("relativePath") for frame in (project or {}).get("frames", [])}
+    for path in (root / "frames").glob(f"{prefix}*.jpg"):
+        if f"frames/{path.name}" not in known:
+            path.unlink(missing_ok=True)
+    return kept
+
+
+def test_images(count: int) -> int:
+    """How many independent test images to make next to `count` training images: a fifth, at least
+    10 (fewer give no stable benchmark) and at most 150 (more only cost review time)."""
+    return max(10, min(150, round(count * 0.2))) if count > 0 else 0
+
+
+def ml_labeling_plan(chosen: list[tuple], count: int, tests: int) -> list[dict]:
+    """What to extract from which video. Training images are spread over the videos by length.
+    Test images come from a video of their own when there are two or more (the last one chosen),
+    otherwise from the last 15 % of the single video, after a gap, so they show other scenes."""
+    plan: list[dict] = []
+    if tests and len(chosen) >= 2:
+        train_videos, test_video = chosen[:-1], chosen[-1]
+        plan.append({"video": test_video, "count": tests, "role": "test"})
+    else:
+        train_videos, test_video = chosen, None
+    total = sum(max(item[1], 1.0) for item in train_videos)
+    remaining = count
+    for position, item in enumerate(train_videos):
+        share = remaining if position == len(train_videos) - 1 else max(1, round(count * max(item[1], 1.0) / total))
+        share = min(share, remaining)
+        remaining -= share
+        if share <= 0:
+            continue
+        entry = {"video": item, "count": share, "role": "train"}
+        if tests and test_video is None:
+            duration = max(item[1], 1.0)
+            entry["section"] = (0.0, duration * 0.8, share / (duration * 0.8))
+        plan.append(entry)
+    if tests and test_video is None and train_videos:
+        item = train_videos[0]
+        duration = max(item[1], 1.0)
+        start, length = duration * 0.85, duration * 0.15
+        plan.append({"video": item, "count": tests, "role": "test", "section": (start, length, tests / length)})
+    return [entry for entry in plan if entry["count"] > 0]
+
+
+def ml_labeling_job(payload: dict) -> None:
+    run = uuid.uuid4().hex[:8]
+    prefix = ""
+    root = STATE.project_root
+    try:
+        project = STATE.project
+        if root is None or project is None:
+            raise RuntimeError(localized("Zuerst ein Trainingsprojekt öffnen.", "Open a training project first.", "Primero abre un proyecto de entrenamiento.", "Ouvrez d’abord un projet d’entraînement."))
+        indices = payload.get("videos") if isinstance(payload.get("videos"), list) and payload.get("videos") else [payload.get("video", 0)]
+        chosen = []
+        for index in dict.fromkeys(indices):
+            chosen.append(ml_labeling_video(index))
+        video, duration, width, height = chosen[0]
+        sport = str(project.get("sport") or "basketball")
+        allowed = SPORT_CATEGORIES.get(sport, SPORT_CATEGORIES["basketball"])
+        categories = [str(item) for item in payload.get("categories") or [] if str(item) in allowed]
+        if not categories:
+            raise RuntimeError(localized("Mindestens eine Klasse auswählen.", "Select at least one class.", "Selecciona al menos una clase.", "Sélectionnez au moins une classe."))
+        prompts_in = payload.get("prompts") if isinstance(payload.get("prompts"), dict) else {}
+        prompts = {category: [str(text).strip()[:80] for text in (prompts_in.get(category) or []) if str(text).strip()][:4] for category in categories}
+        polygon = sam3_labeler.clean_polygon(payload.get("polygon"), width, height)
+        region_in = payload.get("region") or {}
+
+        def polygon_for(info: tuple) -> list[tuple[float, float]] | None:
+            _video, _duration, video_width, video_height = info
+            sx, sy = video_width / max(width, 1), video_height / max(height, 1)
+            return [(px * sx, py * sy) for px, py in polygon] if polygon else None
+
+        def region_for(info: tuple) -> tuple[int, int, int, int]:
+            """The drawn area applies to every chosen video (a fixed camera); a video of another
+            size gets it scaled."""
+            _video, _duration, video_width, video_height = info
+            sx, sy = video_width / max(width, 1), video_height / max(height, 1)
+            if polygon:
+                return sam3_labeler.polygon_bounds(polygon_for(info), video_width, video_height)
+            return sam3_labeler.clamp_region([float(region_in.get("x") or 0) * sx, float(region_in.get("y") or 0) * sy, float(region_in.get("width") or width) * sx, float(region_in.get("height") or height) * sy], video_width, video_height)
+        try:
+            count = max(1, min(ML_LABELING_MAX_IMAGES, int(payload.get("count") or 20)))
+            threshold = min(0.95, max(0.05, float(payload.get("threshold") or 0.3)))
+        except (TypeError, ValueError):
+            count, threshold = 20, 0.3
+        crop = bool(payload.get("crop", True))
+        quality = payload.get("quality") if payload.get("quality") in {"accurate", "sam3", "fast"} else "accurate"
+        tile_all = bool(payload.get("tileAll", True))
+        thresholds_in = payload.get("thresholds") if isinstance(payload.get("thresholds"), dict) else {}
+        thresholds = {}
+        for category in categories:
+            try:
+                thresholds[category] = min(0.95, max(0.05, float(thresholds_in.get(category, sam3_labeler.DEFAULT_THRESHOLDS.get(category, threshold)))))
+            except (TypeError, ValueError):
+                thresholds[category] = sam3_labeler.DEFAULT_THRESHOLDS.get(category, threshold)
+        limits = sam3_labeler.clean_limits(payload.get("limits"), categories) if payload.get("fullField") else {}
+        vlm_check = bool(payload.get("vlmCheck"))
+        vlm_model = payload.get("vlmModel") if payload.get("vlmModel") in sam3_labeler.VLM_MODELS else sam3_labeler.VLM_MODELS[0]
+        steps = 4 if vlm_check else 3
+        ml_python = venv_python_path(ml_venv(root))
+        if vlm_check and not ml_python.is_file():
+            raise RuntimeError(localized(
+                "Für die Zweitprüfung zuerst „ML einrichten“ anklicken.", "For the second check, click “Set up ML” first.",
+                "Para la segunda revisión, pulsa primero «Configurar ML».", "Pour la seconde vérification, cliquez d’abord sur « Configurer le ML ».",
+            ))
+        if payload.get("licenseAccepted") is True:
+            remember_sam3_license()
+        if not sam3_license_accepted():
+            raise RuntimeError(localized(
+                "Für SAM 3 zuerst der SAM License von Meta zustimmen.", "Accept Meta’s SAM License first to use SAM 3.",
+                "Acepta primero la SAM License de Meta para usar SAM 3.", "Acceptez d’abord la SAM License de Meta pour utiliser SAM 3.",
+            ))
+
+        STATE.update(operation="ml-labeling", busy=True, progress=0.0, error=None, log=[], detail=None,
+                     stage={"index": 1, "count": steps, "label": localized("SAM 3 vorbereiten", "Prepare SAM 3", "Preparar SAM 3", "Préparer SAM 3")},
+                     message=localized("Prüfe SAM 3 …", "Checking SAM 3 …", "Comprobando SAM 3 …", "Vérification de SAM 3 …"))
+        python = ensure_sam3(root)
+        raise_if_cancelled()
+
+        backup_project(root, "ml-labeling")
+        ffmpeg, apple_extractor = ml_labeling_extractors(root)
+        frames_dir = root / "frames"
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        prefix = f"ml-*-{run}"
+        plan = ml_labeling_plan(chosen, count, test_images(count) if payload.get("autoTest", True) else 0)
+        total_images = sum(item["count"] for item in plan)
+        started = time.time()
+        STATE.update(progress=0.0, stage={"index": 2, "count": steps, "label": localized("Bilder extrahieren", "Extract images", "Extraer imágenes", "Extraire les images")},
+                     message=localized(f"Extrahiere {total_images} Bilder …", f"Extracting {total_images} images …", f"Extrayendo {total_images} imágenes …", f"Extraction de {total_images} images …"))
+        new_frames: list[dict] = []
+        done_before = 0
+        for item in plan:
+            item_video, item_duration, item_width, item_height = item["video"]
+            x, y, w, h = item["region"] = region_for(item["video"])
+            item_polygon = polygon_for(item["video"])
+            video_id = hashlib.sha256(str(item_video).encode("utf-8")).hexdigest()[:12]
+            item_prefix = f"ml-{video_id}-{run}-{item['role']}"
+
+            def report(written: int, done_before=done_before, item_video=item_video) -> None:
+                STATE.update(progress=min(0.99, (done_before + written) / max(total_images, 1)), detail={"phase": "extract", "videoIndex": 1, "videoCount": 1, "videoName": item_video.name, "framesDone": done_before + written, "framesTarget": total_images, "startedAt": started})
+
+            section = item.get("section")
+            generated, rate, out_width, out_height = extract_frames_for_video(
+                item_video, item_duration, item_width, item_height, item["count"], frames_dir, item_prefix, ffmpeg, apple_extractor,
+                localized("Bildextraktion fehlgeschlagen", "Image extraction failed", "La extracción de imágenes falló", "L’extraction des images a échoué"),
+                on_frames=report, section=section,
+            )
+            raise_if_cancelled()
+            done_before += len(generated)
+            offset = section[0] if section else 0.0
+            if crop:
+                # The cut-out is its own camera view: own video key, so a field outline of the
+                # whole video is never applied to it.
+                shape = ";".join(f"{px:.0f},{py:.0f}" for px, py in item_polygon) if item_polygon else ""
+                frame_video_id = hashlib.sha256(f"{item_video}|{x},{y},{w},{h}|{shape}".encode("utf-8")).hexdigest()[:12]
+                frame_video_name = f"{item_video.name} · {w}×{h}+{x}+{y}" + (f" · poly{len(polygon)}" if polygon else "")
+            else:
+                frame_video_id, frame_video_name = video_id, item_video.name
+            for index, path in enumerate(generated, start=1):
+                frame = {
+                    "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"ml-labeling:{run}:{item['role']}:{video_id}:{index}")),
+                    "relativePath": f"frames/{path.name}", "videoID": frame_video_id, "videoName": frame_video_name,
+                    "timestamp": min(offset + (index - 1) / rate, item_duration), "width": out_width, "height": out_height,
+                    "annotations": [], "reviewStatus": "candidate",
+                    "mlLabeling": {"run": run, "region": [x, y, w, h], "polygon": [[round(px, 1), round(py, 1)] for px, py in item_polygon] if item_polygon else None, "crop": crop, "model": sam3_labeler.model_id(quality=quality), "video": item_video.name, "role": item["role"], "limits": limits},
+                }
+                if item["role"] == "test":
+                    # Independent test: never trained on, the source of a benchmark ground truth.
+                    frame["heldOut"] = True
+                new_frames.append(frame)
+        if not new_frames:
+            raise RuntimeError(localized("Aus den Videos ließen sich keine Bilder lesen.", "No images could be read from the videos.", "No se pudieron leer imágenes de los vídeos.", "Aucune image n’a pu être lue dans les vidéos."))
+        project = load_project(root) or project
+        project["frames"] = [*project.get("frames", []), *new_frames]
+        project["updatedAt"] = utc_now()
+        atomic_json(root / "project.json", project)
+        STATE.update(project=project, detail=None, progress=0.0,
+                     stage={"index": 3, "count": steps, "label": localized("SAM 3 markiert", "SAM 3 labels", "SAM 3 etiqueta", "SAM 3 annote")})
+
+        result = run_logged([
+            str(python), str(SAM3_LABELER), "label", "--project", str(root), "--run", run,
+            "--categories", ",".join(categories), "--prompts", json.dumps(prompts, ensure_ascii=False),
+            "--threshold", f"{threshold:.2f}", "--thresholds", json.dumps(thresholds), "--quality", quality,
+            *(["--tile-all"] if tile_all else []), "--language", STATE.language,
+        ]) or {}
+        images, boxes = int(result.get("images", len(new_frames))), int(result.get("boxes", 0))
+        tests = sum(1 for frame in new_frames if frame.get("heldOut"))
+        verified = None
+        if vlm_check:
+            raise_if_cancelled()
+            STATE.update(progress=0.0, stage={"index": 4, "count": steps, "label": localized("Zweitprüfung (Qwen)", "Second check (Qwen)", "Segunda revisión (Qwen)", "Seconde vérification (Qwen)")})
+            verified = run_logged([str(ml_python), str(find_ml_worker()), "ml-label-verify", "--project", str(root), "--run", run, "--vlm-model", vlm_model, "--categories", ",".join(categories), *(["--offload-experts"] if vlm_needs_offload(vlm_model) else []), "--language", STATE.language]) or {}
+        project = load_project(root)
+        if verified:
+            boxes -= int(verified.get("removed", 0))
+        STATE.update(project=project, operation="ready", busy=False, progress=1.0, detail=None, message=localized(
+            f"ML-Labeling fertig: {images} Bilder mit {boxes} Boxen stehen zur Prüfung bereit"
+            + (f", davon {tests} unabhängige Testbilder." if tests else ".")
+            + (f" Zweitprüfung: {verified.get('removed', 0)} entfernt, {verified.get('relabelled', 0)} umbenannt." if verified else ""),
+            f"ML labeling finished: {images} images with {boxes} boxes are ready for review.",
+            f"Etiquetado ML terminado: {images} imágenes con {boxes} cajas listas para revisar.",
+            f"Annotation ML terminée : {images} images avec {boxes} boîtes prêtes à être vérifiées.",
+        ))
+    except OperationCancelled:
+        kept = drop_unfinished_ml_frames(root, run, prefix) if root is not None and prefix else 0
+        STATE.update(operation="cancelled", busy=False, progress=0.0, detail=None, error=None, message=localized(
+            f"Abgebrochen. {kept} fertig markierte Bilder wurden behalten.", f"Cancelled. {kept} finished images were kept.",
+            f"Cancelado. Se conservaron {kept} imágenes terminadas.", f"Annulé. {kept} images terminées ont été conservées.",
+        ))
+    except Exception as error:
+        if root is not None and prefix:
+            drop_unfinished_ml_frames(root, run, prefix)
+        STATE.append_log(str(error))
+        STATE.update(operation="error", busy=False, detail=None, error=str(error), message=localized(
+            "ML-Labeling fehlgeschlagen.", "ML labeling failed.", "El etiquetado ML falló.", "L’annotation ML a échoué.",
+        ))
 
 
 SIMULATION_SLOTS = {"a": "simulation", "b": "simulation-b"}
@@ -2711,7 +3191,8 @@ print(json.dumps(info))
 """
 # Current CUDA builds of PyTorch, tried in this order. cu121 stops at torch 2.5, so a newer RF-DETR
 # pulls a CPU build from PyPI over it, which is how an NVIDIA card ends up unused.
-CUDA_TORCH_INDEXES = ("cu126", "cu128")
+# cu128 first: it is the only one for RTX 50 (Blackwell) cards; older cards fall back to cu126.
+CUDA_TORCH_INDEXES = ("cu128", "cu126")
 
 
 def torch_cuda_report(venv_python: Path) -> dict:
@@ -2722,6 +3203,15 @@ def torch_cuda_report(venv_python: Path) -> dict:
         return {}
 
 
+def cuda_build_older_than_12_8(cuda_version: object) -> bool:
+    """True for a PyTorch CUDA build such as "12.1" or "11.8": too old for RTX 50 (Blackwell) cards."""
+    try:
+        major, minor = (int(part) for part in str(cuda_version).split(".")[:2])
+    except ValueError:
+        return False
+    return (major, minor) < (12, 8)
+
+
 def ensure_cuda_torch(venv_python: Path) -> None:
     """After installing the ML packages on Windows with an NVIDIA card: if PyTorch is a CPU build
     (the CUDA build got replaced while RF-DETR was installed), install the matching CUDA build of
@@ -2729,8 +3219,29 @@ def ensure_cuda_torch(venv_python: Path) -> None:
     report = torch_cuda_report(venv_python)
     if not report or report.get("works"):
         return
-    if report.get("cuda"):
-        # A CUDA build is there but the card does not compute with it: reinstalling does not help.
+    indexes = CUDA_TORCH_INDEXES
+    if report.get("cuda") and cuda_build_older_than_12_8(report.get("cuda")):
+        # A CUDA build older than 12.8 that the card cannot compute with: typically an RTX 50
+        # (Blackwell) card, which needs cu128. Try that build instead of giving up.
+        STATE.append_log(localized(
+            f"PyTorch hat CUDA {report.get('cuda')}, das diese NVIDIA-Karte nicht nutzen kann. Installiere die CUDA-12.8-Version …",
+            f"PyTorch has CUDA {report.get('cuda')}, which this NVIDIA card cannot use. Installing the CUDA 12.8 build …",
+            f"PyTorch tiene CUDA {report.get('cuda')}, que esta tarjeta NVIDIA no puede usar. Instalando la versión CUDA 12.8 …",
+            f"PyTorch a CUDA {report.get('cuda')}, que cette carte NVIDIA ne peut pas utiliser. Installation de la version CUDA 12.8 …",
+        ))
+        indexes = ("cu128",)
+    elif report.get("cuda") and "kernel image" in str(report.get("error") or "").lower():
+        # A cu128 build without kernels for this card: newer cu128 builds dropped older cards
+        # (GTX 10 series and earlier), which still run on cu126.
+        STATE.append_log(localized(
+            f"PyTorch mit CUDA {report.get('cuda')} unterstützt diese NVIDIA-Karte nicht. Installiere die CUDA-12.6-Version …",
+            f"PyTorch with CUDA {report.get('cuda')} does not support this NVIDIA card. Installing the CUDA 12.6 build …",
+            f"PyTorch con CUDA {report.get('cuda')} no es compatible con esta tarjeta NVIDIA. Instalando la versión CUDA 12.6 …",
+            f"PyTorch avec CUDA {report.get('cuda')} ne prend pas en charge cette carte NVIDIA. Installation de la version CUDA 12.6 …",
+        ))
+        indexes = ("cu126",)
+    elif report.get("cuda"):
+        # A current CUDA build is there but the card does not compute with it: reinstalling does not help.
         STATE.append_log(localized(
             f"PyTorch hat CUDA {report.get('cuda')}, nutzt die NVIDIA-Karte aber nicht ({report.get('error') or 'Treiber oder Karte nicht unterstützt'}). Das Training läuft auf der CPU.",
             f"PyTorch has CUDA {report.get('cuda')} but does not use the NVIDIA card ({report.get('error') or 'driver or card not supported'}). Training runs on the CPU.",
@@ -2742,13 +3253,14 @@ def ensure_cuda_torch(venv_python: Path) -> None:
     vision = str(report.get("vision") or "").split("+")[0]
     if not base or not vision:
         return
-    STATE.append_log(localized(
-        "PyTorch ist eine CPU-Version, obwohl eine NVIDIA-Karte da ist. Installiere die CUDA-Version …",
-        "PyTorch is a CPU build although an NVIDIA card is present. Installing the CUDA build …",
-        "PyTorch es una versión de CPU aunque hay una tarjeta NVIDIA. Instalando la versión CUDA …",
-        "PyTorch est une version CPU alors qu’une carte NVIDIA est présente. Installation de la version CUDA …",
-    ))
-    for index in CUDA_TORCH_INDEXES:
+    if not report.get("cuda"):
+        STATE.append_log(localized(
+            "PyTorch ist eine CPU-Version, obwohl eine NVIDIA-Karte da ist. Installiere die CUDA-Version …",
+            "PyTorch is a CPU build although an NVIDIA card is present. Installing the CUDA build …",
+            "PyTorch es una versión de CPU aunque hay una tarjeta NVIDIA. Instalando la versión CUDA …",
+            "PyTorch est une version CPU alors qu’une carte NVIDIA est présente. Installation de la version CUDA …",
+        ))
+    for index in indexes:
         installed = False
         # First the same version as the CPU build; the CUDA indexes lag behind PyPI by a release or
         # two (torch 2.15 had no cu126/cu128 build yet), so then the newest build the index has.
@@ -3347,7 +3859,9 @@ def ml_action(action: str, payload: dict) -> None:
             # unsupported driver, ...) can opt back into the plain install
             # that always works, just slower.
             use_cuda = bool(payload.get("useCuda", True))
-            cuda_index_url = "https://download.pytorch.org/whl/cu121"
+            # cu128, like the SAM 3 environment: cu121 cannot use RTX 50 (Blackwell) cards and
+            # stops at torch 2.5. ensure_cuda_torch() below still falls back to cu126 for older cards.
+            cuda_index_url = "https://download.pytorch.org/whl/cu128"
             gpu_name = detect_nvidia_gpu_name() if (os.name == "nt" and use_cuda) else None
             if gpu_name:
                 STATE.update(message=localized(
@@ -4165,6 +4679,22 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if route.path == "/api/ml-labeling/preview":
+            query = parse_qs(route.query)
+            try:
+                target = ml_labeling_preview((query.get("video") or ["0"])[0], (query.get("at") or ["0.5"])[0])
+            except Exception as error:
+                self.json_response({"error": str(error)}, HTTPStatus.NOT_FOUND)
+                return
+            data = target.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.add_cors()
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if route.path == "/api/simulation-frame":
             root = STATE.project_root
             file_name = (parse_qs(route.query).get("file") or [""])[0]
@@ -4356,6 +4886,13 @@ class Handler(BaseHTTPRequestHandler):
                 folder = choose_video_folder(expansion=True)
                 job = JOBS.submit("independent-validation", expand_dataset, folder, payload, held_out=True)
                 self.json_response({"ok": True, "folder": str(folder), "job": job})
+            elif self.path == "/api/ml-labeling/select":
+                if JOBS.has_pending():
+                    raise RuntimeError(localized("Bitte warten, bis die laufenden Vorgänge beendet sind.", "Please wait until the running operations have finished.", "Espera a que terminen las operaciones en curso.", "Veuillez attendre la fin des opérations en cours."))
+                self.json_response({"ok": True, **ml_labeling_select(payload)})
+            elif self.path == "/api/ml-labeling/start":
+                job = JOBS.submit("ml-labeling", ml_labeling_job, payload)
+                self.json_response({"ok": True, "job": job})
             elif self.path == "/api/simulate-ball-tracking":
                 video = simulation_video(payload)
                 job = JOBS.submit("simulate-ball-tracking", simulate_ball_tracking, video, payload)

@@ -614,3 +614,31 @@ button:disabled[data-hint] { pointer-events:none; }
 .field-editor-outside { fill:rgba(6,12,24,.55); pointer-events:none; }
 .field-editor-hidden { fill:rgba(220,38,38,.28); stroke:#dc2626; stroke-width:1.5; stroke-dasharray:5 3; }
 .field-editor-controls .secondary-button.active { border-color:var(--blue); color:var(--blue); }
+/* ML labeling with SAM 3 */
+.ml-labeling-dialog { width:min(900px,100%); }
+.ml-labeling-field { display:grid; gap:4px; font-size:12px; font-weight:650; color:#29384f; }
+.ml-labeling-field select, .ml-labeling-field input[type="number"] { padding:6px 8px; border:1px solid #c8d1dd; border-radius:7px; font:inherit; font-weight:400; }
+.ml-labeling-grid { display:flex; flex-wrap:wrap; align-items:end; gap:14px 22px; margin:12px 0; }
+.ml-labeling-classes { display:grid; gap:6px; margin:0 0 10px; padding:10px 12px; border:1px solid #dbe2ec; border-radius:10px; }
+.ml-labeling-classes legend { padding:0 4px; font-size:12px; font-weight:650; color:#29384f; }
+.ml-labeling-class { display:grid; grid-template-columns:150px 1fr auto auto; align-items:center; gap:10px; }
+.ml-labeling-class input[type="text"] { padding:6px 8px; border:1px solid #c8d1dd; border-radius:7px; font:inherit; }
+.ml-labeling-class input[type="text"]:disabled { background:#f2f4f8; color:#97a1b2; }
+.ml-labeling-loading { position:absolute; inset:auto 10px 10px auto; padding:4px 8px; border-radius:6px; background:rgba(12,20,34,.7); color:#fff; font-size:12px; }
+.ml-labeling-dialog .field-editor-image-wrap { cursor:crosshair; touch-action:none; }
+.ml-labeling-license { display:grid; gap:6px; margin:4px 0 14px; padding:12px 14px; border:2px solid #f0a020; border-radius:10px; background:#fff7e6; color:#29384f; font-size:13px; }
+.ml-labeling-license.accepted { border-color:#2fa36b; background:#eefaf3; }
+.ml-labeling-license label { display:flex; align-items:center; gap:8px; font-weight:650; cursor:pointer; }
+.ml-labeling-license input { width:18px; height:18px; }
+.ml-labeling-license small { color:#637087; }
+.ml-labeling-blocked { margin-right:auto; color:#b3261e; font-size:12px; font-weight:650; align-self:center; }
+/* ML labeling: large drawing area */
+.ml-labeling-dialog { width:min(1700px,97vw); max-height:97vh; padding:18px 22px; }
+.ml-labeling-dialog .field-editor-stage { display:flex; justify-content:center; }
+.ml-labeling-dialog .field-editor-image-wrap img { max-height:74vh; max-width:100%; }
+.ml-labeling-dialog .field-editor-intro { margin:4px 0 8px; }
+.ml-labeling-threshold { display:flex; align-items:center; gap:6px; font-size:12px; color:#637087; }
+.ml-labeling-threshold input { width:64px; padding:5px 6px; border:1px solid #c8d1dd; border-radius:7px; font:inherit; }
+.ml-labeling-videos { display:flex; flex-wrap:wrap; gap:6px 18px; }
+.ml-labeling-videos small { color:#637087; font-weight:400; }
+.ml-labeling-autotest { margin:0 0 10px; font-weight:650; }

@@ -8,7 +8,7 @@ export type FieldGeometry = { corners: number[][]; realWidth?: number; realLengt
 type Props = {
   language: ExtraLanguage;
   api: string;
-  frame: { id: string; videoName: string };
+  frame: { id: string; videoName: string; width?: number; height?: number };
   existing?: FieldGeometry | null;
   /** Number of videos in the project; from two on, the outline can be used for all of them. */
   videoCount: number;
@@ -176,7 +176,7 @@ export default function FieldGeometryEditor({ language, api, frame, existing, vi
       <div className="field-editor-stage">
         {imageFailed ? <div className="field-editor-missing">{t.frameMissing}</div> : <div className={`field-editor-image-wrap${hiding ? ' hiding' : ''}`} onClick={addPoint} onPointerDown={startHide} onPointerMove={moveHide} onPointerUp={endHide} onPointerCancel={() => setDraft(null)}>
           <span className="field-editor-edge-catcher" aria-hidden="true" />
-          <img ref={imageRef} src={`${api}/api/frame?id=${encodeURIComponent(frame.id)}`} alt="" draggable={false} onError={() => setImageFailed(true)} />
+          <img ref={imageRef} src={`${api}/api/frame?id=${encodeURIComponent(frame.id)}&s=${frame.width}x${frame.height}`} alt="" draggable={false} onError={() => setImageFailed(true)} />
           <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
             {count >= 4 && !crosses && <path className="field-editor-outside" fillRule="evenodd" d={`M0,0H1V1H0Z M${points.replace(/ /g, ' L').replace(/^/, '')}Z`} />}
             {[...hidden, ...(draft ? [[Math.min(draft[0], draft[2]), Math.min(draft[1], draft[3]), Math.max(draft[0], draft[2]), Math.max(draft[1], draft[3])] as Rect] : [])].map(([x0, y0, x1, y1], index) => <rect key={index} className="field-editor-hidden" x={x0} y={y0} width={x1 - x0} height={y1 - y0} vectorEffect="non-scaling-stroke" />)}

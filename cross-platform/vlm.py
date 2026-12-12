@@ -200,8 +200,10 @@ def free_port() -> int:
 class LlamaServer:
     """Starts llama-server on 127.0.0.1 for one job and stops it again (frees GPU memory)."""
 
-    def __init__(self, binary: Path, model: Path, mmproj: Path, context: int = 8192, gpu_layers: int = 99, cpu_fallback: bool | None = None) -> None:
+    def __init__(self, binary: Path, model: Path, mmproj: Path, context: int = 8192, gpu_layers: int = 99, cpu_fallback: bool | None = None,
+                 extra_args: list[str] | None = None, start_timeout: float = 300.0) -> None:
         self.binary, self.model, self.mmproj = binary, model, mmproj
+        self.extra_args, self.start_timeout = [str(item) for item in extra_args or []], float(start_timeout)
         self.context, self.gpu_layers = context, gpu_layers
         self.port = free_port()
         self.process: subprocess.Popen | None = None
@@ -216,7 +218,8 @@ class LlamaServer:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
-    def start(self, timeout: float = 300.0) -> "LlamaServer":
+    def start(self, timeout: float | None = None) -> "LlamaServer":
+        timeout = self.start_timeout if timeout is None else timeout
         try:
             return self._start(timeout)
         except RuntimeError as error:
@@ -236,7 +239,7 @@ class LlamaServer:
             str(self.binary), "-m", str(self.model), "--mmproj", str(self.mmproj),
             "--host", "127.0.0.1", "--port", str(self.port), "-c", str(self.context),
         ]
-        return command + (["--device", "none", "-ngl", "0"] if self.on_cpu else ["-ngl", str(self.gpu_layers)])
+        return command + (["--device", "none", "-ngl", "0"] if self.on_cpu else ["-ngl", str(self.gpu_layers)]) + self.extra_args
 
     def _start(self, timeout: float) -> "LlamaServer":
         command = self.command()

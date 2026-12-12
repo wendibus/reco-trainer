@@ -65,7 +65,7 @@ class PlatformTests(unittest.TestCase):
         for model_id in ("llama-server-windows-vulkan", "llama-server-linux-vulkan"):
             entry = REGISTRY[model_id]
             self.assertEqual((entry["license"], entry["accelerator"], entry["purpose"]), ("MIT", "vulkan", "vlm-runtime"))
-            self.assertIn("/b11985/", entry["url"])
+            self.assertIn("/b13146/", entry["url"])
             self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
 
     def test_vulkan_server_retries_on_the_cpu(self):
@@ -188,6 +188,72 @@ class DownloadTests(unittest.TestCase):
             self.assertTrue(os.access(server, os.X_OK))
         self.assertTrue(ml_worker.completion_marker(folder, "rt").is_file())
         self.assertEqual([path.name for path in folder.iterdir() if path.name.endswith(".tar.gz")], [])
+
+    def test_an_older_runtime_build_is_replaced(self):
+        def archive(text: bytes) -> bytes:
+            payload = io.BytesIO()
+            with tarfile.open(fileobj=payload, mode="w:gz") as handle:
+                info = tarfile.TarInfo("llama/llama-server")
+                info.size = len(text)
+                handle.addfile(info, io.BytesIO(text))
+            return payload.getvalue()
+        old, new = archive(b"old build"), archive(b"new build")
+        entry = {"id": "rt", "name": "runtime", "url": "https://example.com/rt.tar.gz", "sha256": hashlib.sha256(old).hexdigest(), "bytes": len(old), "archive": "tar.gz"}
+        with mock.patch.object(ml_worker.urllib.request, "urlopen", lambda *_a, **_k: FakeResponse(old)):
+            folder = ml_worker.download_archive(entry, self.root / "rt", "en")
+        (folder / "leftover.dylib").write_text("from the old build")
+        entry = {**entry, "sha256": hashlib.sha256(new).hexdigest(), "bytes": len(new)}
+        with mock.patch.object(ml_worker.urllib.request, "urlopen", lambda *_a, **_k: FakeResponse(new)):
+            folder = ml_worker.download_archive(entry, self.root / "rt", "en")
+        self.assertEqual(vlm.find_server_binary(folder).read_bytes(), b"new build")
+        self.assertFalse((folder / "leftover.dylib").exists())
+        self.assertEqual(ml_worker.completion_marker(folder, "rt").read_text().strip(), entry["sha256"])
+
+    def test_second_check_respects_chosen_classes_and_squad_limits(self):
+        import json as json_module
+        import sam3_labeler
+        root = self.root / "verify"
+        (root / "frames").mkdir(parents=True)
+        from PIL import Image
+        Image.new("RGB", (400, 200), (30, 120, 40)).save(root / "frames" / "f.jpg")
+        boxes = [{"id": f"p{i}", "category": "player", "x": 10 + 60 * i, "y": 50, "width": 20, "height": 60, "confidence": 0.5 + i / 10, "source": "auto"} for i in range(5)]
+        document = {"sport": "basketball", "frames": [{"id": "f", "relativePath": "frames/f.jpg", "width": 400, "height": 200, "annotations": boxes,
+                    "mlLabeling": {"run": "r1", "done": True, "limits": {"player": 10, "referee": 2}}}]}
+        (root / "project.json").write_text(json_module.dumps(document), encoding="utf-8")
+
+        class Server:
+            url = "http://127.0.0.1:1"
+            def __init__(self, *args, **kwargs):
+                Server.kwargs = kwargs
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        def run(categories, offload=False):
+            args = ml_worker.argparse.Namespace(project=str(root), run="r1", vlm_model="qwen4-35b-a3b-vlm", language="en", categories=categories, offload_experts=offload)
+            with mock.patch.object(ml_worker, "prepare_vlm", return_value=(Path("s"), Path("m"), Path("p"), "relative-1000")), \
+                    mock.patch.object(vlm, "LlamaServer", Server), \
+                    mock.patch.object(vlm, "ask_image", return_value='{"role": "referee"}'), \
+                    mock.patch.object(ml_worker, "report_vlm_fallback", lambda server: None):
+                ml_worker.ml_label_verify(args)
+            return json_module.loads((root / "project.json").read_text(encoding="utf-8"))["frames"][0]
+
+        # Only "player" chosen: a "referee" answer does not turn players into referees.
+        frame = run("ball,player")
+        self.assertEqual({box["category"] for box in frame["annotations"]}, {"player"})
+        self.assertNotIn("--cpu-moe", Server.kwargs["extra_args"])
+        # With referees chosen, at most two may come out of it; the rest go back to player.
+        frame["mlLabeling"].pop("vlm")
+        document["frames"][0] = {**document["frames"][0], "annotations": boxes}
+        (root / "project.json").write_text(json_module.dumps(document), encoding="utf-8")
+        frame = run("ball,player,referee", offload=True)
+        categories = sorted(box["category"] for box in frame["annotations"])
+        self.assertEqual(categories, ["player", "player", "player", "referee", "referee"])
+        referees = sorted(box["confidence"] for box in frame["annotations"] if box["category"] == "referee")
+        self.assertEqual(referees, [0.8, 0.9])
+        self.assertTrue(all("previousCategory" not in box for box in frame["annotations"]))
+        self.assertIn("--cpu-moe", Server.kwargs["extra_args"])
 
     def test_model_files_are_each_checked(self):
         model, projector = b"model-bytes" * 10, b"projector"

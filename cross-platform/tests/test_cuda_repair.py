@@ -50,12 +50,13 @@ class RepairTests(unittest.TestCase):
         self.assertIn("--no-deps", command)
         self.assertIn("torch==2.9.1", command)
         self.assertIn("torchvision==0.24.1", command)
-        self.assertEqual(command[command.index("--index-url") + 1], "https://download.pytorch.org/whl/cu126")
+        # cu128 first: the only build for RTX 50 (Blackwell) cards.
+        self.assertEqual(command[command.index("--index-url") + 1], "https://download.pytorch.org/whl/cu128")
         self.assertTrue(any("used now" in line for line in self.logs))
 
     def test_the_next_index_is_tried_when_the_first_does_not_make_the_card_work(self):
         self.run_with([CPU, CPU, WORKING])
-        self.assertEqual([command[command.index("--index-url") + 1].rsplit("/", 1)[1] for command in self.commands], ["cu126", "cu128"])
+        self.assertEqual([command[command.index("--index-url") + 1].rsplit("/", 1)[1] for command in self.commands], ["cu128", "cu126"])
 
     def test_a_failing_install_is_logged_and_never_fatal(self):
         def failing(command, extra_env=None):
@@ -79,13 +80,24 @@ class RepairTests(unittest.TestCase):
         newest = self.commands[1]
         self.assertIn("torch", newest)
         self.assertFalse(any("==" in item for item in newest))
-        self.assertEqual(newest[newest.index("--index-url") + 1], "https://download.pytorch.org/whl/cu126")
+        self.assertEqual(newest[newest.index("--index-url") + 1], "https://download.pytorch.org/whl/cu128")
         self.assertTrue(any("2.14.1" in line and "used now" in line for line in self.logs))
 
-    def test_a_cuda_build_that_does_not_compute_is_not_reinstalled(self):
-        self.run_with([{**WORKING, "works": False, "error": "no kernel image"}])
+    def test_an_older_cuda_build_that_does_not_compute_gets_the_cuda_12_8_build(self):
+        # e.g. an RTX 50 card with a cu126 or cu121 build: "no kernel image is available".
+        self.run_with([{**WORKING, "works": False, "error": "no kernel image"}, {**WORKING, "version": "2.9.1+cu128", "cuda": "12.8"}])
+        self.assertEqual({command[command.index("--index-url") + 1].rsplit("/", 1)[1] for command in self.commands}, {"cu128"})
+        self.assertTrue(any("12.8" in line for line in self.logs))
+
+    def test_a_cuda_12_8_build_without_kernels_for_an_old_card_falls_back_to_cu126(self):
+        broken = {"version": "2.9.1+cu128", "cuda": "12.8", "available": True, "works": False, "vision": "0.24.1+cu128", "error": "CUDA error: no kernel image is available for execution on the device"}
+        self.run_with([broken, WORKING])
+        self.assertEqual({command[command.index("--index-url") + 1].rsplit("/", 1)[1] for command in self.commands}, {"cu126"})
+
+    def test_a_current_cuda_build_that_does_not_compute_is_not_reinstalled(self):
+        self.run_with([{"version": "2.9.1+cu128", "cuda": "12.8", "available": False, "works": False, "vision": "0.24.1+cu128", "error": "driver too old"}])
         self.assertEqual(self.commands, [])
-        self.assertTrue(any("no kernel image" in line for line in self.logs))
+        self.assertTrue(any("driver too old" in line for line in self.logs))
 
     def test_an_unreadable_check_changes_nothing(self):
         self.run_with([{}])

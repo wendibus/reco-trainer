@@ -228,6 +228,20 @@ If one model is your best performer for the ball and a different one is your bes
 
 The older **CPU model (ONNX)** export writes RF-DETR's own ONNX layout (two outputs) for your own programs; Reco cannot read it and finds nothing with it.
 
+### ML labeling with SAM 3
+
+**ML labeling (SAM 3)** in the side panel creates new, already labelled images from your videos. It also works as the very first step: with no project open, the folder you pick becomes the working folder and the project is created for the sport selected above.
+
+1. Click **Choose video …** and pick a folder that contains the video (with several videos you choose one in the dialog).
+2. Mark the area to examine on the preview: in **Free form** trace around it with the mouse held down or click point by point; in **Rectangle** drag a box. Outside the area the image is greyed out and nothing is labelled.
+3. Set the number of images (taken evenly over the whole video), the classes, their search terms (short English terms work best, several separated by commas) and a minimum confidence per class.
+4. **Model**: *Accurate* uses SAM 3.1 at full precision (about 3.5 GB once), *Fast* a 5-bit SAM 3 (0.7 GB). **Search large areas in tiles** also finds small, distant players. Implausible boxes (lying "players", huge "balls") are dropped.
+5. **Second check with Qwen (VLM)** shows every box to a local vision-language model: player, goalkeeper or referee is confirmed or corrected, spectators and wrong balls are removed, changed images are flagged.
+6. **Independent test images** are made automatically (about a fifth of the number, at least 10): from the last ticked video when you tick two or more, otherwise from the last 15 % of the video. They are never trained on and are what the model comparison measures against.
+7. Start. The images go to the review queue like those of "Extend dataset"; check and correct the boxes before training.
+
+SAM 3 is Meta's open-vocabulary segmentation model and not part of Reco Trainer: on first use you agree to Meta's SAM License and the app installs SAM 3 once into its own Python environment (next to the ML environment, so it can never break training). On Apple silicon it runs with MLX; on Windows and Linux with PyTorch (`facebook/sam3`, which needs access granted on Hugging Face and `hf auth login`). Cancelling keeps the images that are already labelled.
+
 ### Ball-tracking simulation
 
 This panel plays back a section of a video frame by frame, running the active model's ball detection live and color-coding the result: detected (green), interpolated between two real detections (orange), held at the last known position (yellow), or lost entirely. A slider controls how far ahead/behind the interpolation is allowed to look. It's a fast, visual way to sanity-check a model's real-world tracking behavior — including its failure modes — without setting up a full pipeline. Nothing here is saved or used for training unless you add scenes as review candidates (see below).

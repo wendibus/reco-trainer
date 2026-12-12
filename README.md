@@ -73,7 +73,7 @@ The extracted folders also contain `START-HERE.md` with a step-by-step tour of t
 ## What you can do with it
 
 1. **Prepare** — choose a sport and a working folder with videos, images or datasets; frames are extracted locally from videos (60 per video by default; you can lower or raise the number) and unsuitable ones can be removed.
-2. **Label** — draw and correct boxes, or let a model suggest them (**auto-label**) and review each suggestion. Mark the **field boundaries** per video / camera position (at least four points along the edge, joined by straight lines; points on the image edge when the field leaves the frame) so auto-label only considers people standing on the field, zoom up to 20× to the mouse, use shortcuts (hold space to pan, B new box, 1–9 class), and tighten boxes with **Refine boxes with OpenCV**. Ten undo/redo steps per image.
+2. **Label** — draw and correct boxes, or let a model suggest them (**auto-label**) and review each suggestion. **ML labeling (SAM 3)** creates a chosen number of images from one video, restricted to an area you draw (free form or rectangle), labels them from short text prompts per class and can have every box double-checked by a local VLM (SAM 3 is installed separately after you accept Meta’s SAM License). Mark the **field boundaries** per video / camera position (at least four points along the edge, joined by straight lines; points on the image edge when the field leaves the frame) so auto-label only considers people standing on the field, zoom up to 20× to the mouse, use shortcuts (hold space to pan, B new box, 1–9 class), and tighten boxes with **Refine boxes with OpenCV**. Ten undo/redo steps per image.
 3. **Train** — fine-tune RF-DETR (Nano to Large) locally, or optionally YOLO26 (Nano/Small/Medium, Ultralytics, AGPL-3.0, installed only after you accept its license). Every run is kept as its own model version; a worse run never silently replaces the active one.
 4. **Improve** — **Review new videos** builds a review queue from footage the model has not seen, prioritizing uncertain frames (model disagreement, positional outliers). Only frames you reviewed enter training. **Check consistency** looks for missing, duplicate or jumping boxes (see [Consistency check](#consistency-check)).
 5. **Test** — **Independent model test** builds a held-out test set from videos never used for training; **Test models** ranks all compatible models on it (mAP@0.50, precision, recall, F1, mean IoU, false positives/negatives, inference time). You can also bake a **combined model** that uses the best model per category.
@@ -163,6 +163,8 @@ Reco Trainer only downloads models under **Apache-2.0** or **MIT**, each with a 
 
 The one exception is optional and needs your consent: **YOLO training** (since 0.30) installs Ultralytics `8.4.180` and downloads YOLO26 base weights (pinned by SHA-256), both under **AGPL-3.0**, only after you tick the license box in the training dialog. They are not part of the registry above, and YOLO models trained with them are AGPL-3.0 as well.
 
+A second optional exception, also only after you agree in the dialog: **ML labeling** uses Meta's **SAM 3 / SAM 3.1** under the **SAM License** (`mlx-community/sam3.1-bf16`, `mlx-community/sam3-bf16` or `mlx-community/sam3-5bit` on Apple silicon, the gated `facebook/sam3` elsewhere). It is installed into its own Python environment and is not part of the registry; models you train on images it labelled are not affected by that license.
+
 | Model | Used for | License |
 |---|---|---|
 | RF-DETR Nano / Small / Medium / Large (COCO) | training base, auto-label, finding people for anonymization | Apache-2.0 |
@@ -172,11 +174,12 @@ The one exception is optional and needs your consent: **YOLO training** (since 0
 | LaMa (ONNX by Carve) | empty-hall plates in the Augmentation Studio | Apache-2.0 |
 | Florence-2 Base / Large | second opinion during auto-label | MIT |
 | Qwen3.5-4B / 9B (GGUF by unsloth) | consistency check, anonymization check (optional) | Apache-2.0 |
-| llama.cpp `llama-server` (b11985; Metal, CUDA, Vulkan or CPU build) | runs the VLM locally | MIT |
+| Qwen4-35B-A3B, Qwen3.6-35B-A3B (GGUF by unsloth) | second check of ML labeling (optional) | Apache-2.0 |
+| llama.cpp `llama-server` (b13146; Metal, CUDA, Vulkan or CPU build) | runs the VLM locally | MIT |
 | ONNX Runtime (`onnxruntime`, installed by **Set up ML** from PyPI) | imported ONNX models, RF-DETR on AMD/Intel graphics | MIT |
 | DirectML (`DirectML.dll` inside `onnxruntime-directml`, Windows without NVIDIA only) | RF-DETR detection on AMD/Intel graphics | Microsoft DirectML license terms (redistributable, Windows/Xbox only) |
 
-RF-DETR XL/2XL (PML 1.0) and SAM 3 are not used; Ultralytics only for the optional YOLO training described above. Hugging Face models are pinned to one exact revision.
+RF-DETR XL/2XL (PML 1.0) are not used; SAM 3 only for the optional ML labeling described above; Ultralytics only for the optional YOLO training described above. Hugging Face models are pinned to one exact revision.
 
 ## Hardware
 
