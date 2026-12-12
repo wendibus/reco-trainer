@@ -74,7 +74,7 @@ def set_geometry(project: dict[str, Any], videos: list[str], geometry: dict[str,
 
 def clear_geometry(project: dict[str, Any], videos: list[str] | None) -> None:
     """Remove the outline of `videos` (None: of every video and the default for new ones).
-    Frames of a video without an outline are not filtered by auto-label."""
+    Frames of a video without an outline are not filtered by labeling."""
     migrate(project)
     if videos is None:
         project.pop(LEGACY_KEY, None)

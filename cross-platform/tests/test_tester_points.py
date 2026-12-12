@@ -42,7 +42,6 @@ class TrainedClassesTests(unittest.TestCase):
     def test_the_independent_test_pre_labels_only_those_and_falls_back_to_all(self):
         source = (ROOT / "local_worker.py").read_text(encoding="utf-8")
         self.assertIn('[name for name in sport_classes if name in known] or sport_classes', source)
-        self.assertNotIn('autolabel_payload["categories"] = list(SPORT_CATEGORIES.get(project.get("sport"), []))', source)
 
 
 class InterfaceContractTests(unittest.TestCase):

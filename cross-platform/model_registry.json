@@ -120,44 +120,6 @@
       "bytes": 208000000
     },
     {
-      "id": "florence-2-base",
-      "name": "Florence-2 Base",
-      "purpose": "second-teacher",
-      "license": "MIT",
-      "licenseUrl": "https://huggingface.co/florence-community/Florence-2-base",
-      "source": "https://huggingface.co/florence-community/Florence-2-base",
-      "huggingFace": {
-        "repo": "florence-community/Florence-2-base",
-        "revision": "00921df66db728a9ceb750f5eca43e5c203a2051",
-        "files": [
-          "*.json",
-          "*.safetensors",
-          "*.txt",
-          "*.model"
-        ]
-      },
-      "bytes": 468600000
-    },
-    {
-      "id": "florence-2-large",
-      "name": "Florence-2 Large",
-      "purpose": "second-teacher",
-      "license": "MIT",
-      "licenseUrl": "https://huggingface.co/florence-community/Florence-2-large",
-      "source": "https://huggingface.co/florence-community/Florence-2-large",
-      "huggingFace": {
-        "repo": "florence-community/Florence-2-large",
-        "revision": "4271c66b88cdbc05735372ec13b2360108de5317",
-        "files": [
-          "*.json",
-          "*.safetensors",
-          "*.txt",
-          "*.model"
-        ]
-      },
-      "bytes": 1558900000
-    },
-    {
       "id": "llama-server-macos-arm64",
       "name": "llama.cpp server b13146 (macOS, Apple silicon, Metal)",
       "purpose": "vlm-runtime",

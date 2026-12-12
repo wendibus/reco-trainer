@@ -167,12 +167,11 @@ A second optional exception, also only after you agree in the dialog: **Labeling
 
 | Model | Used for | License |
 |---|---|---|
-| RF-DETR Nano / Small / Medium / Large (COCO) | training base, auto-label, finding people for anonymization | Apache-2.0 |
+| RF-DETR Nano / Small / Medium / Large (COCO) | training base, labeling, finding people for anonymization | Apache-2.0 |
 | YuNet face detector (OpenCV Zoo) | anonymization | MIT |
 | PP-OCRv3 text detector (OpenCV Zoo) | hiding text (optional) | Apache-2.0 |
 | SAM 2.1 Hiera Small / Base+ | refining boxes (optional), Augmentation Studio masks | Apache-2.0 |
 | LaMa (ONNX by Carve) | empty-hall plates in the Augmentation Studio | Apache-2.0 |
-| Florence-2 Base / Large | second opinion during auto-label | MIT |
 | Qwen3.5-4B / 9B (GGUF by unsloth) | consistency check, anonymization check (optional) | Apache-2.0 |
 | Qwen4-35B-A3B, Qwen3.6-35B-A3B (GGUF by unsloth) | deciding vote in labeling (optional) | Apache-2.0 |
 | llama.cpp `llama-server` (b13146; Metal, CUDA, Vulkan or CPU build) | runs the VLM locally | MIT |
@@ -185,9 +184,9 @@ RF-DETR XL/2XL (PML 1.0) are not used; SAM 3 only as an optional labeling method
 
 Reco Trainer picks a **hardware tier** and uses the models that fit (override under **Advanced options**):
 
-- **Strong** - NVIDIA GPU with 16 GB VRAM or Apple silicon with 32 GB or more: RF-DETR Large as suggestion model, Florence-2 Large as second opinion, SAM 2 Base+ when chosen, VLM on by default (Qwen3.5-4B, 9B selectable).
-- **Medium** - NVIDIA with 8 GB, Apple with 16 GB, or an AMD/Intel graphics card with 8 GB of its own on Windows (detection and VLM on the card, training on the CPU): RF-DETR Medium, Florence-2 Base, SAM 2 Small, VLM optional (Qwen3.5-4B).
-- **Weak** - CPU only: RF-DETR Small and Florence-2 Base, no SAM 2 and no VLM. Training and the anonymized export are much slower; a plain export needs no ML environment at all.
+- **Strong** - NVIDIA GPU with 16 GB VRAM or Apple silicon with 32 GB or more: RF-DETR Large as suggestion model, SAM 2 Base+ when chosen, VLM on by default (Qwen3.5-4B, 9B selectable).
+- **Medium** - NVIDIA with 8 GB, Apple with 16 GB, or an AMD/Intel graphics card with 8 GB of its own on Windows (detection and VLM on the card, training on the CPU): RF-DETR Medium, SAM 2 Small, VLM optional (Qwen3.5-4B).
+- **Weak** - CPU only: RF-DETR Small, no SAM 2 and no VLM. Training and the anonymized export are much slower; a plain export needs no ML environment at all.
 
 ## Privacy and security
 

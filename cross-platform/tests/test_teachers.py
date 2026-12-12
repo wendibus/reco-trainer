@@ -48,7 +48,7 @@ class TierTests(unittest.TestCase):
         registry = json.loads((ROOT / "model_registry.json").read_text())
         entries = {entry["id"]: entry for entry in registry["models"]}
         for plan in teachers.TIER_PLANS.values():
-            for key in ("teacher", "refiner", "second"):
+            for key in ("teacher", "refiner"):
                 if plan[key]:
                     self.assertIn(plan[key], entries)
                     self.assertIn(entries[plan[key]]["license"], registry["allowedLicenses"])
@@ -58,14 +58,6 @@ class TierTests(unittest.TestCase):
         self.assertEqual(ml_worker.teacher_size("auto", "strong"), "large")
         self.assertEqual(ml_worker.teacher_size("auto", "weak"), "small")
         self.assertEqual(ml_worker.teacher_size("nano", "strong"), "nano")
-
-
-class FlorenceLabelTests(unittest.TestCase):
-    def test_free_text_labels_map_to_coco_names(self):
-        self.assertEqual(teachers.florence_label("Man"), "person")
-        self.assertEqual(teachers.florence_label("basketball"), "sports ball")
-        self.assertEqual(teachers.florence_label("tennis ball"), "sports ball")
-        self.assertEqual(teachers.florence_label("scoreboard"), "scoreboard")
 
 
 def frame(frame_id: str, timestamp: float, ball: tuple[float, float] | None, video: str = "v") -> dict:

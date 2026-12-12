@@ -1327,6 +1327,14 @@ def expand_dataset(folder: Path, payload: dict, held_out: bool = False) -> None:
             raise RuntimeError(localized("Zuerst ein bestehendes Trainingsprojekt öffnen.", "Open an existing training project first.", "Primero abre un proyecto de entrenamiento existente.", "Ouvrez d’abord un projet d’entraînement existant."))
         if STATE.selected_folder and folder.resolve() == STATE.selected_folder.resolve():
             raise RuntimeError(localized("Für die Erweiterung bitte einen anderen Videoordner wählen.", "Please choose a different video folder for the expansion.", "Elige una carpeta de vídeos distinta para la ampliación.", "Veuillez choisir un autre dossier vidéo pour l’extension."))
+        sam_votes = bool(payload.get("samVotes"))
+        if sam_votes and not sam3_license_accepted():  # said now, not after a long extraction
+            raise RuntimeError(localized(
+                "Damit SAM 3 mit abstimmt, zuerst unter „Bilder markieren …“ der SAM License von Meta zustimmen.",
+                "For SAM 3 to vote too, first accept Meta’s SAM License under “Label images …”.",
+                "Para que SAM 3 también vote, acepta primero la SAM License de Meta en «Etiquetar imágenes …».",
+                "Pour que SAM 3 vote aussi, acceptez d’abord la SAM License de Meta dans « Annoter des images … ».",
+            ))
         count_per_video = min(500, frames_per_video(payload.get("framesPerVideo", 100)))
         backup_project(root, "active-learning")
         ffmpeg = shutil.which("ffmpeg")
@@ -1336,7 +1344,7 @@ def expand_dataset(folder: Path, payload: dict, held_out: bool = False) -> None:
         # while videos are being discovered/probed, which for many files (a
         # GoPro game split into a dozen+ chapter files) can itself take a
         # visible moment.
-        STATE.update(stage={"index": 1, "count": 2, "label": localized("Bilder extrahieren", "Extract images", "Extraer imágenes", "Extraire les images")})
+        STATE.update(stage={"index": 1, "count": 4 if sam_votes else 2, "label": localized("Bilder extrahieren", "Extract images", "Extraer imágenes", "Extraire les images")})
         STATE.update(operation="active-learning-scan", busy=True, progress=0.01, detail=None, error=None, log=[], message=localized("Suche lokale Videos …", "Searching for local videos …", "Buscando vídeos locales …", "Recherche de vidéos locales …"))
         videos = discover_videos(folder)
         if not videos:
@@ -1414,15 +1422,20 @@ def expand_dataset(folder: Path, payload: dict, held_out: bool = False) -> None:
             f"{len(new_frames)} Kandidaten extrahiert. Lokale Erkennung startet …", f"{len(new_frames)} candidates extracted. Local detection starting …",
             f"{len(new_frames)} candidatos extraídos. Iniciando la detección local …", f"{len(new_frames)} candidats extraits. Démarrage de la détection locale …",
         ))
-        STATE.update(detail=None, stage={"index": 2, "count": 2, "label": localized("Automatisch markieren", "Auto-label", "Marcado automático", "Marquage automatique")})
-        autolabel_payload = {**payload, "candidateOnly": True, "threshold": payload.get("threshold", 0.12)}
+        categories = payload.get("categories") or [payload.get("category", "ball")]
         if held_out:
             # Only the classes the model was trained on: boxes for the others would be guesses of a
             # model that never learned them, and the independent test compares per class.
             sport_classes = list(SPORT_CATEGORIES.get(project.get("sport"), []))
             known = trained_classes(root, project)
-            autolabel_payload["categories"] = [name for name in sport_classes if name in known] or sport_classes
-        ml_action("autolabel", autolabel_payload)
+            categories = [name for name in sport_classes if name in known] or sport_classes
+        # The model alone searches with a low threshold: a wrong box is deleted faster than a missing
+        # one is drawn. When SAM 3 votes too, every weak box would be a dispute: usual thresholds then.
+        thresholds = {} if sam_votes else {name: payload.get("threshold", 0.12) for name in categories}
+        ml_labeling_job({
+            **payload, "source": "project", "scope": "candidates", "categories": categories,
+            "methods": ["sam3", "model"] if sam_votes else ["model"], "thresholds": thresholds,
+        }, stages_before=1)
     except OperationCancelled:
         STATE.update(operation="cancelled", busy=False, progress=0.0, detail=None, error=None, message=localized(
             "Abgebrochen. Es wurden keine neuen Bilder übernommen.",
@@ -1760,7 +1773,9 @@ def ml_labeling_plan(chosen: list[tuple], count: int, tests: int) -> list[dict]:
     return [entry for entry in plan if entry["count"] > 0]
 
 
-def ml_labeling_job(payload: dict) -> None:
+def ml_labeling_job(payload: dict, stages_before: int = 0) -> None:
+    """The labeling run: SAM 3 and/or the own model, then Qwen. stages_before: steps the job already
+    did (extending the dataset extracts its images first)."""
     run = uuid.uuid4().hex[:8]
     prefix = ""
     root = STATE.project_root
@@ -1821,8 +1836,8 @@ def ml_labeling_job(payload: dict) -> None:
         limits = sam3_labeler.clean_limits(payload.get("limits"), categories) if payload.get("fullField") else {}
         vlm_check = bool(payload.get("vlmCheck"))
         vlm_model = payload.get("vlmModel") if payload.get("vlmModel") in sam3_labeler.VLM_MODELS else sam3_labeler.VLM_MODELS[0]
-        steps = ("sam3" in methods) * 2 + ("model" in methods) + (not existing) + vlm_check
-        step = 0
+        steps = stages_before + ("sam3" in methods) * 2 + ("model" in methods) + (not existing) + vlm_check
+        step = stages_before
 
         def next_stage(german: str, english: str, spanish: str, french: str, **values) -> None:
             nonlocal step
@@ -3703,7 +3718,7 @@ def ml_action(action: str, payload: dict) -> None:
                 package_file = Path(str(payload.get("file", ""))).resolve()
                 if not package_file.is_file() or package_file.suffix.lower() != ".recomodel":
                     raise RuntimeError(localized("Das ausgewählte Modellpaket ist nicht verfügbar.", "The selected model package is not available.", "El paquete de modelo seleccionado no está disponible.", "Le paquet de modèle sélectionné n’est pas disponible."))
-                # Prefer the venv (not required, unlike autolabel/train/benchmark
+                # Prefer the venv (not required, unlike train/benchmark
                 # below) so validate_model_package_file()'s torch.load(weights_only=True)
                 # code-safety scan can actually run when a venv exists; it degrades
                 # to checksum-only validation via the system Python otherwise.
@@ -3808,22 +3823,6 @@ def ml_action(action: str, payload: dict) -> None:
                     args.extend(["--name", str(payload.get("name", ""))])
             elif not venv_python.is_file():
                 raise RuntimeError(localized("ML-Umgebung fehlt. Zuerst „ML einrichten“ anklicken.", "The ML environment is missing. Click “Set up ML” first.", "Falta el entorno de ML. Primero haz clic en “Configurar ML”.", "L’environnement ML est manquant. Cliquez d’abord sur « Configurer le ML »."))
-            elif action == "autolabel":
-                backup_project(root, "automatisch")
-                threshold = min(0.95, max(0.05, float(payload.get("threshold", 0.25))))
-                categories = payload.get("categories") or [payload.get("category", "ball")]
-                if not isinstance(categories, list) or not categories:
-                    raise RuntimeError(localized("Mindestens eine Klasse für die automatische Markierung auswählen.", "Select at least one class for auto-labeling.", "Selecciona al menos una clase para el marcado automático.", "Sélectionnez au moins une classe pour le marquage automatique."))
-                args = ["autolabel", "--project", str(root), "--model", model, "--category", *[str(item) for item in categories], "--threshold", str(threshold), "--language", language]
-                if payload.get("candidateOnly"):
-                    args.append("--candidate-only")
-                if payload.get("compareModels"):
-                    args.append("--compare-models")
-                args += ["--tier", tier_argument(payload)]
-                if payload.get("teacher") in {"nano", "small", "medium", "large"}:
-                    args += ["--teacher", str(payload["teacher"])]
-                if payload.get("refineMethod") in {"sam2", "opencv"}:
-                    args += ["--refine-method", str(payload["refineMethod"])]
             elif action == "benchmark":
                 threshold = min(0.95, max(0.01, float(payload.get("threshold", 0.05))))
                 args = ["benchmark", "--project", str(root), "--threshold", str(threshold), "--language", language]
@@ -3964,7 +3963,7 @@ def outline_self_intersects(points: list[list[float]]) -> bool:
 
 def save_field_geometry(payload: dict) -> None:
     """Store the marked field outline in project.json, in the shape
-    ml_worker.field_membership_checker reads: at least four fractional (0..1) image
+    mark_existing_frames hands to the labeling run: at least four fractional (0..1) image
     points joined by straight lines. No real sizes are needed.
 
     payload["video"] names the video (camera position) the outline belongs to;
@@ -4779,7 +4778,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/gpu-diagnose":
                 job = JOBS.submit("gpu-diagnose", gpu_diagnose_action, {"trigger": "manual"})
                 self.json_response({"ok": True, "job": job})
-            elif self.path in {"/api/setup", "/api/autolabel", "/api/train", "/api/train-batch", "/api/hub-install", "/api/hub-share", "/api/export-coreml", "/api/export-onnx", "/api/export-reco", "/api/refine-boxes", "/api/package-model", "/api/combine-models", "/api/benchmark", "/api/activate-model", "/api/rename-model", "/api/delete-model", "/api/download-models", "/api/export-dataset", "/api/consistency-check", "/api/consistency-suggest"}:
+            elif self.path in {"/api/setup", "/api/train", "/api/train-batch", "/api/hub-install", "/api/hub-share", "/api/export-coreml", "/api/export-onnx", "/api/export-reco", "/api/refine-boxes", "/api/package-model", "/api/combine-models", "/api/benchmark", "/api/activate-model", "/api/rename-model", "/api/delete-model", "/api/download-models", "/api/export-dataset", "/api/consistency-check", "/api/consistency-suggest"}:
                 action = self.path.removeprefix("/api/")
                 job = JOBS.submit(action, ml_action, action, payload, cancellable=action not in QUICK_ACTIONS)
                 self.json_response({"ok": True, "job": job})

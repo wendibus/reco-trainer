@@ -135,38 +135,6 @@ class OnnxPackageTests(unittest.TestCase):
                 # An ONNX file is never mistaken for a trainable RF-DETR checkpoint.
                 self.assertIsNone(ml_worker.newest_checkpoint(root, size))
 
-    def test_auto_label_uses_the_active_onnx_model(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary) / "project"
-            weights = Path(temporary) / "detector.onnx"
-            write_constant_detector(weights, 64, [
-                [0, 16, 32, 32, 0.9, 0],   # player
-                [32, 16, 48, 24, 0.7, 1],  # ball
-                [0, 16, 64, 48, 0.8, 2],   # referee
-            ])
-            package = Path(temporary) / "soccer.recomodel"
-            make_package(weights, package)
-            self._project(root)
-            self._install(root, package)
-
-            original_device = ml_worker.detect_device
-            original_emit = ml_worker.emit
-            try:
-                ml_worker.detect_device = lambda: "cpu"
-                ml_worker.emit = lambda message: None
-                args = argparse.Namespace(
-                    project=str(root), model="nano", category=["player", "ball", "referee"],
-                    threshold=0.25, language="en", candidate_only=False,
-                )
-                ml_worker.auto_label(args)
-            finally:
-                ml_worker.detect_device = original_device
-                ml_worker.emit = original_emit
-
-            annotations = ml_worker.load_json(root / "project.json")["frames"][0]["annotations"]
-            self.assertEqual(sorted(item["category"] for item in annotations), ["ball", "player", "referee"])
-            self.assertTrue(all(item["source"] == "auto" for item in annotations))
-
     def test_package_with_onnx_weights_but_without_the_format_flag_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             weights = Path(temporary) / "detector.onnx"

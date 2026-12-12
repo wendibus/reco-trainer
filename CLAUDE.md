@@ -34,8 +34,8 @@
 - Job `ml-labeling` (`ml_labeling_job`): methods `sam3` (`sam3_labeler.py label`), `model` (`ml_worker.py ml-label-detect`),
   then Qwen (`ml-label-verify`). `label_vote.py` holds the majority rule; only disputed boxes go to Qwen.
 - Runs on project images set `mlLabeling.existing`: their files and earlier boxes must never be changed or deleted.
-- Still on the old `autolabel` command: active learning and the independent test. Move them over, then delete
-  `auto_label`, `run_autolabel_pass`, `flag_ensemble_disagreement` and the `/api/autolabel` route.
+- "Extend dataset" and the independent test (`expand_dataset`) call the same job with scope `candidates`.
+- Referee clothing (`referees_by_clothing`) is only a hint for models that never learned referees; it overrules nobody.
 
 ## Refactoring plan (clean up the two big files)
 1. Step 0 (done): `worker_base.py` holds what works without `STATE` (files, cancel, child processes, Python

@@ -21,7 +21,7 @@ const text: Record<Language, {
     refine: 'Boxen verfeinern mit', opencv: 'OpenCV', sam2: 'SAM 2 (experimentell)',
     refineHint: 'SAM 2 übernimmt nur kleine Korrekturen. In einem ersten Vergleich war es nicht messbar besser als OpenCV – bitte Stichproben prüfen.',
     models: 'Modelle und Lizenzen', installed: 'geladen', onDemand: (size) => `wird bei Bedarf geladen (${size})`, viaRfdetr: 'über RF-DETR',
-    purposes: { detector: 'Erkennung', 'anonymize-faces': 'Anonymisierung', 'anonymize-text': 'Text unkenntlich', 'refine-boxes': 'Boxen verfeinern', 'second-teacher': 'Zweite Meinung' },
+    purposes: { detector: 'Erkennung', 'anonymize-faces': 'Anonymisierung', 'anonymize-text': 'Text unkenntlich', 'refine-boxes': 'Boxen verfeinern' },
   },
   en: {
     title: 'Advanced options', tier: 'Hardware tier', tierAuto: (tier) => `Automatic (${tier})`,
@@ -32,7 +32,7 @@ const text: Record<Language, {
     refine: 'Refine boxes with', opencv: 'OpenCV', sam2: 'SAM 2 (experimental)',
     refineHint: 'SAM 2 only takes over small corrections. In a first comparison it was not measurably better than OpenCV – please check samples.',
     models: 'Models and licenses', installed: 'downloaded', onDemand: (size) => `downloaded when needed (${size})`, viaRfdetr: 'via RF-DETR',
-    purposes: { detector: 'detection', 'anonymize-faces': 'anonymization', 'anonymize-text': 'hiding text', 'refine-boxes': 'refining boxes', 'second-teacher': 'second opinion' },
+    purposes: { detector: 'detection', 'anonymize-faces': 'anonymization', 'anonymize-text': 'hiding text', 'refine-boxes': 'refining boxes' },
   },
   es: {
     title: 'Opciones avanzadas', tier: 'Nivel de hardware', tierAuto: (tier) => `Automático (${tier})`,
@@ -43,7 +43,7 @@ const text: Record<Language, {
     refine: 'Refinar cuadros con', opencv: 'OpenCV', sam2: 'SAM 2 (experimental)',
     refineHint: 'SAM 2 solo aplica correcciones pequeñas. En una primera comparación no fue mejor que OpenCV de forma medible: revisa algunas muestras.',
     models: 'Modelos y licencias', installed: 'descargado', onDemand: (size) => `se descarga cuando haga falta (${size})`, viaRfdetr: 'mediante RF-DETR',
-    purposes: { detector: 'detección', 'anonymize-faces': 'anonimización', 'anonymize-text': 'ocultar texto', 'refine-boxes': 'refinar cuadros', 'second-teacher': 'segunda opinión' },
+    purposes: { detector: 'detección', 'anonymize-faces': 'anonimización', 'anonymize-text': 'ocultar texto', 'refine-boxes': 'refinar cuadros' },
   },
   fr: {
     title: 'Options avancées', tier: 'Niveau matériel', tierAuto: (tier) => `Automatique (${tier})`,
@@ -54,7 +54,7 @@ const text: Record<Language, {
     refine: 'Affiner les boîtes avec', opencv: 'OpenCV', sam2: 'SAM 2 (expérimental)',
     refineHint: 'SAM 2 n’applique que de petites corrections. Dans une première comparaison, il n’était pas mesurablement meilleur qu’OpenCV – vérifiez des échantillons.',
     models: 'Modèles et licences', installed: 'téléchargé', onDemand: (size) => `téléchargé si nécessaire (${size})`, viaRfdetr: 'via RF-DETR',
-    purposes: { detector: 'détection', 'anonymize-faces': 'anonymisation', 'anonymize-text': 'masquer le texte', 'refine-boxes': 'affiner les boîtes', 'second-teacher': 'second avis' },
+    purposes: { detector: 'détection', 'anonymize-faces': 'anonymisation', 'anonymize-text': 'masquer le texte', 'refine-boxes': 'affiner les boîtes' },
   },
 };
 

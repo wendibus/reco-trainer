@@ -1,4 +1,4 @@
-"""Auto-labeling helpers: hardware tiers and the "teacher" models behind auto-label.
+"""Labeling helpers: hardware tiers and the "teacher" models they use.
 
 Standard library only at module level, so local_worker.py can import the tier logic without
 the ML environment; torch/transformers are imported inside the functions that need them.
@@ -6,27 +6,24 @@ the ML environment; torch/transformers are imported inside the functions that ne
   * choose_tier()       - strong / medium / weak from the device and its memory
   * TIER_PLANS          - which models each tier uses
   * Sam2Refiner         - tightens boxes with SAM 2 (Apache-2.0), box prompt -> mask -> box
-  * Florence2Detector   - a weak second teacher (MIT) with the RF-DETR predict() interface
   * interpolate_ball()  - fills a missing ball between two nearby detections of one video
   * ball_gaps()         - frames of a densely sampled clip where the ball was missed between two detections
 """
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 TIERS = ("strong", "medium", "weak")
 
 # Models per tier (ids from model_registry.json). The teacher detects people and the ball
-# when no trained model knows a class yet; SAM 2 tightens boxes; Florence-2 is the second
-# opinion for "models disagree"; the VLM check runs by default on strong machines, can be
+# when no trained model knows a class yet; SAM 2 tightens boxes; the VLM check runs by default on strong machines, can be
 # switched on for medium ones and is not offered on weak (CPU-only) ones.
 TIER_PLANS: dict[str, dict[str, Any]] = {
-    "strong": {"teacher": "rf-detr-large", "refiner": "sam2.1-hiera-base-plus", "second": "florence-2-large", "vlm": True},
-    "medium": {"teacher": "rf-detr-medium", "refiner": "sam2.1-hiera-small", "second": "florence-2-base", "vlm": "optional"},
-    "weak": {"teacher": "rf-detr-small", "refiner": None, "second": "florence-2-base", "vlm": False},
+    "strong": {"teacher": "rf-detr-large", "refiner": "sam2.1-hiera-base-plus", "vlm": True},
+    "medium": {"teacher": "rf-detr-medium", "refiner": "sam2.1-hiera-small", "vlm": "optional"},
+    "weak": {"teacher": "rf-detr-small", "refiner": None, "vlm": False},
 }
 TEACHER_SIZES = {"rf-detr-nano": "nano", "rf-detr-small": "small", "rf-detr-medium": "medium", "rf-detr-large": "large"}
 
@@ -36,7 +33,7 @@ def choose_tier(device: str, vram_gb: float | None = None, memory_gb: float | No
     everything on the CPU is "weak" (no SAM 2, no VLM - the export still works).
 
     "directml" (AMD or Intel graphics on Windows): detection and the VLM run on the GPU, but
-    training, SAM 2 and Florence-2 stay on the CPU, so at most "medium" - from 8 GB of graphics
+    training and SAM 2 stay on the CPU, so at most "medium" - from 8 GB of graphics
     memory; integrated graphics with little memory of their own stay "weak"."""
     if device == "cuda":
         vram = vram_gb or 0.0
@@ -157,63 +154,6 @@ class Sam2Refiner:
                 continue
             result.append((float(xs.min()), float(ys.min()), float(xs.max() - xs.min() + 1), float(ys.max() - ys.min() + 1)))
         return result
-
-
-# --- Florence-2 as a second teacher ----------------------------------------------------------
-
-PERSON_WORDS = {"person", "people", "man", "woman", "boy", "girl", "player", "referee", "athlete", "human", "child", "men", "women"}
-BALL_WORDS = {"ball", "sports ball", "basketball", "football", "soccer ball", "volleyball", "handball", "rugby ball", "puck"}
-
-
-def florence_label(label: str) -> str:
-    """Map Florence-2's free-text labels onto the COCO names RF-DETR uses ("person", "sports ball")."""
-    text = label.strip().lower()
-    if text in PERSON_WORDS:
-        return "person"
-    if text in BALL_WORDS or text.endswith(" ball"):
-        return "sports ball"
-    return text
-
-
-@dataclass
-class Detections:
-    """Same shape as RF-DETR's detections (xyxy, confidence, class_id, data["class_name"])."""
-    xyxy: Any
-    confidence: Any
-    class_id: Any
-    data: dict[str, Any]
-
-
-class Florence2Detector:
-    """Florence-2 <OD> object detection behind RF-DETR's predict(paths, threshold) interface.
-    It has no scores; every box counts as confidence 1.0."""
-
-    def __init__(self, model_dir: Path, device: str) -> None:
-        import torch
-        from transformers import AutoProcessor, Florence2ForConditionalGeneration
-        self.torch = torch
-        self.device = device
-        dtype = torch.float16 if device == "cuda" else torch.float32
-        self.dtype = dtype
-        self.model = Florence2ForConditionalGeneration.from_pretrained(str(model_dir), torch_dtype=dtype).to(device).eval()
-        self.processor = AutoProcessor.from_pretrained(str(model_dir))
-
-    def predict(self, paths: list[str], threshold: float = 0.0) -> list[Detections]:
-        import numpy as np
-        from PIL import Image
-        results = []
-        for path in paths:
-            with Image.open(path) as source:
-                image = source.convert("RGB")
-            inputs = self.processor(text="<OD>", images=image, return_tensors="pt").to(self.device, self.dtype)
-            with self.torch.no_grad():
-                generated = self.model.generate(**inputs, max_new_tokens=1024, num_beams=3, do_sample=False)
-            text = self.processor.batch_decode(generated, skip_special_tokens=False)[0]
-            parsed = self.processor.post_process_generation(text, task="<OD>", image_size=image.size).get("<OD>", {})
-            boxes = np.asarray(parsed.get("bboxes") or [], dtype=float).reshape(-1, 4)
-            names = [florence_label(str(label)) for label in parsed.get("labels") or []]
-            results.append(Detections(boxes, np.ones(len(boxes)), np.zeros(len(boxes), dtype=int), {"class_name": names}))
-        return results
 
 
 # --- Ball interpolation ----------------------------------------------------------------------

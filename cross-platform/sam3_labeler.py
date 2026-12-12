@@ -287,6 +287,7 @@ def merge_detections(per_category: dict[str, list[tuple[Box, float]]]) -> list[t
 PERSON_ASPECT = (0.8, 6.0)  # height / width of a standing, running or jumping person
 BALL_ASPECT = (0.5, 2.0)
 BALL_TO_PERSON = 0.6  # a ball is at most this share of a typical person's height
+SURE_BALL = 0.8  # the detector's own ball from this confidence on is kept whatever its size
 BALL_MAX_AREA = 0.02  # without people to compare with: share of the searched area
 GIANT_PERSON = 2.5  # a wide "person" this many times the typical height is a group or the stands
 GROUP_ASPECT = 1.6  # ... only boxes flatter than this (height / width): a near player stays tall
@@ -572,7 +573,8 @@ class Region:
     def finish(self, frame: dict[str, Any], detections: list[tuple[Box, float, str]], confirmed: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """Filters detections (in region coordinates) and returns them as boxes of the stored image;
         confirmed: boxes another method found. The size check is a guess from the people in the image
-        (spectators far away make a real ball look too big), so it never drops what both found;
+        (spectators far away make a real ball look too big), so it never drops what both found
+        or a ball the detector is sure of (confirmed is given for the detector only);
         stores the cut-out when the run asks for it and that has not happened yet."""
         info = frame["mlLabeling"]
         x, y, w, h = self.box
@@ -580,10 +582,14 @@ class Region:
         if self.polygon:
             detections = keep_inside(detections, self.polygon)
         likely, _dropped = plausible(detections, w, h)
-        likely += [
-            item for item in detections if item not in likely
-            and any(label_vote.similarity(box, other) > 0 for box in to_annotations([item], offset, limit) for other in confirmed or [])
-        ]
+        if confirmed is not None:
+            def trusted(item: tuple[Box, float, str]) -> bool:
+                (x1, y1, x2, y2), score, category = item
+                if category in SMALL_CATEGORIES and score >= SURE_BALL and BALL_ASPECT[0] <= (y2 - y1) / max(x2 - x1, 1e-6) <= BALL_ASPECT[1]:
+                    return True
+                return any(label_vote.similarity(box, other) > 0 for box in to_annotations([item], offset, limit) for other in confirmed)
+
+            likely += [item for item in detections if item not in likely and trusted(item)]
         info["implausible"] = int(info.get("implausible") or 0) + len(detections) - len(likely)
         detections = likely
         outline = info.get("outline")

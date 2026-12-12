@@ -8,7 +8,6 @@ from pathlib import Path
 
 import field_geometry
 import local_worker
-import ml_worker
 
 OLD = {"corners": [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]], "realWidth": 20.0, "realLength": 40.0}
 LEFT = [[0.0, 0.2], [0.6, 0.2], [0.6, 1.0], [0.0, 1.0]]
@@ -22,6 +21,13 @@ def old_project() -> dict:
     """A project as 0.28 stored it: one outline for every frame."""
     return {"schemaVersion": 2, "sport": "football", "fieldGeometry": copy.deepcopy(OLD),
             "frames": [frame("a1", "links.mp4"), frame("a2", "links.mp4"), frame("b1", "rechts.mp4")]}
+
+
+def outlines_in_a_run(project: dict) -> dict:
+    """The outline each video's images take into a labeling run."""
+    project = copy.deepcopy(project)
+    local_worker.mark_existing_frames(project, "r", ["player"], "all", {})
+    return {item["videoName"]: item["mlLabeling"].get("outline") for item in project["frames"]}
 
 
 class MigrationTests(unittest.TestCase):
@@ -98,26 +104,17 @@ class WorkerTests(unittest.TestCase):
         stored = json.loads((self.root / "project.json").read_text())
         self.assertEqual(stored["fieldGeometries"], {})
         self.assertNotIn("fieldGeometry", stored)
-        self.assertFalse(ml_worker.field_membership_by_video(stored)[1], "auto-label no longer filters")
+        self.assertEqual(outlines_in_a_run(stored), {"links.mp4": None, "rechts.mp4": None}, "labeling no longer filters")
         with self.assertRaises(RuntimeError):
             local_worker.save_field_geometry({"remove": True, "video": "unknown.mp4"})
 
 
-class AutoLabelFilterTests(unittest.TestCase):
-    @unittest.skipUnless(ml_worker.field_membership_checker({"corners": LEFT}) is not None, "needs OpenCV")
+class LabelingOutlineTests(unittest.TestCase):
     def test_each_frame_uses_the_outline_of_its_video(self):
         project = old_project()
         field_geometry.set_geometry(project, ["links.mp4"], {"corners": LEFT})
-        is_on_field, present = ml_worker.field_membership_by_video(project)
-        self.assertTrue(present)
-        # feet at (800, 500): outside the left camera's outline, inside the right camera's
-        self.assertFalse(is_on_field("player", 780, 400, 820, 500, 1000, 1000, "links.mp4"))
-        self.assertTrue(is_on_field("player", 780, 400, 820, 500, 1000, 1000, "rechts.mp4"))
-        self.assertTrue(is_on_field("player", 780, 50, 820, 60, 1000, 1000, "neu.mp4"), "no outline, no filter")
-        self.assertTrue(is_on_field("ball", 780, 50, 820, 60, 1000, 1000, "links.mp4"), "only people are filtered")
-
-    def test_no_outline_means_no_filter(self):
-        self.assertEqual(ml_worker.field_membership_by_video({"frames": [frame("a", "x.mp4")]}), (None, False))
+        project["frames"].append(frame("c1", "neu.mp4"))
+        self.assertEqual(outlines_in_a_run(project), {"links.mp4": LEFT, "rechts.mp4": OLD["corners"], "neu.mp4": None})
 
 
 if __name__ == "__main__":

@@ -198,7 +198,7 @@ Every video frame, every label, every trained checkpoint, and every metric lives
 
 ### Independent Model Test — a fair exam
 
-The independent test is pre-labelled only with the classes the active model was trained on; boxes for classes it never learned would be guesses. If no field boundary is set yet, the app offers to set it before pre-labelling (also before **Auto-label** and **Expand dataset**), so that only people on the field are marked.
+The independent test is pre-labelled only with the classes the active model was trained on; boxes for classes it never learned would be guesses. Both the independent test and **Expand dataset** run the same labeling as **Label images …**, with your model alone; tick **SAM 3 also votes** in the training panel to have SAM 3 search too and flag the images where the two disagree. If no field boundary is set yet, the app offers to set it before pre-labelling (also before **Label images …** and **Expand dataset**), so that only people on the field are marked.
 
 A model that's tested on the same footage it was trained on will always look better than it really is — it has effectively seen the answers already. **Independent Model Test** lets you designate a separate video folder — one that was *never* used for training — and turn it into a genuinely held-out test set. Model comparisons then use this independent set for their reference numbers, so a model can't score well purely because it recognizes footage it already knows.
 

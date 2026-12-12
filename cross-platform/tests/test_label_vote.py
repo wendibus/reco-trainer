@@ -169,7 +169,11 @@ class RunTests(unittest.TestCase):
         self.assertEqual(kept["votes"], {"sam3": True, "model": True})
         self.write()
         self.sam({})
-        self.detect([*crowd, ball])  # nobody confirms it: still dropped
+        self.detect([*crowd, ball])  # nobody confirms it, but the detector is sure
+        self.assertIn("ball", [item["category"] for item in self.frame()["annotations"]])
+        self.write()
+        self.sam({})
+        self.detect([*crowd, (ball[0], 0.6, "ball")])  # unsure and unconfirmed: dropped
         self.assertNotIn("ball", [item["category"] for item in self.frame()["annotations"]])
 
     def test_qwen_is_not_started_when_all_agree(self):
@@ -313,6 +317,106 @@ class ExistingImageTests(unittest.TestCase):
         after = json.loads((self.root / "project.json").read_text(encoding="utf-8"))["frames"]
         self.assertEqual(after, before)
         self.assertEqual(sorted(path.stem for path in (self.root / "frames").iterdir()), ["a", "b"])
+
+
+class DetectorChoiceTests(unittest.TestCase):
+    """Which model answers for which class (labeling_detectors)."""
+
+    def choose(self, categories, manifest=None):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            if manifest:
+                ml_worker.atomic_json(root / "models" / "library" / "p" / "manifest.json", {"packageID": "p", "sport": "basketball", "modelSize": "nano", **manifest})
+                ml_worker.atomic_json(root / "models" / "active.json", {"packageID": "p", "modelSize": "nano"})
+            used = []
+            with mock.patch.object(ml_worker, "model_instance", side_effect=lambda root, size, trained, language: used.append("own" if trained else f"base {size}")), \
+                    mock.patch.object(ml_worker, "ensemble_member_model", side_effect=lambda package, member, language: used.append(member["packageID"])):
+                detectors = ml_worker.labeling_detectors(root, "nano", "large", categories, "en")
+                for load, _classes, _generic in detectors:
+                    load()
+            return [(name, classes, generic) for name, (_load, classes, generic) in zip(used, detectors)]
+
+    def test_without_a_model_the_base_model_finds_people_and_the_ball(self):
+        self.assertEqual(self.choose(["ball", "player", "referee"]), [("base large", ["ball", "player"], {"player"})])
+
+    def test_the_base_model_fills_in_people_the_own_model_does_not_know(self):
+        self.assertEqual(self.choose(["ball", "player", "referee"], {"classes": ["ball"]}), [("own", ["ball"], set()), ("base large", ["player"], {"player"})])
+
+    def test_each_member_of_a_combined_model_answers_for_its_classes(self):
+        members = [{"packageID": "one", "modelSize": "nano", "categories": ["referee"]}, {"packageID": "two", "modelSize": "nano", "categories": ["ball"]}]
+        chosen = self.choose(["ball", "referee"], {"classes": ["ball", "referee"], "ensemble": {"members": members}})
+        self.assertEqual(chosen, [("one", ["referee"], set()), ("two", ["ball"], set())])
+
+
+class ExpandDatasetTests(unittest.TestCase):
+    """"Extend dataset" and the independent test use the same labeling run."""
+
+    def expand(self, payload, held_out=False, licensed=False, known=()):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "new"
+            root = Path(temporary) / ".reco-training"
+            folder.mkdir()
+            (root / "frames").mkdir(parents=True)
+            old = {"id": "old", "relativePath": "frames/old.jpg", "videoID": "v", "width": 4, "height": 2, "annotations": [], "reviewStatus": "reviewed"}
+            project = {"sport": "basketball", "frames": [old], "lastTraining": {"classes": list(known)}}
+            (root / "project.json").write_text(json.dumps(project), encoding="utf-8")
+            python = Path(temporary) / "python"
+            python.touch()
+            names = ("project_root", "project", "selected_folder", "operation", "busy", "error", "message", "stage", "progress", "detail")
+            before = {name: getattr(local_worker.STATE, name) for name in names}
+            commands, stages = [], []
+
+            def extract(*args, **kwargs):
+                path = root / "frames" / "al-1.jpg"
+                path.touch()
+                return [path], 1.0, 4, 2
+
+            def run(command, extra_env=None):
+                commands.append(command)
+                stages.append((local_worker.STATE.stage["index"], local_worker.STATE.stage["count"]))
+                return {}
+
+            local_worker.STATE.update(project_root=root, project=project, selected_folder=None, busy=False, error=None)
+            try:
+                with mock.patch.object(local_worker, "run_logged", side_effect=run), mock.patch.object(local_worker, "ensure_sam3", return_value=python), \
+                        mock.patch.object(local_worker, "venv_python_path", return_value=python), mock.patch.object(local_worker, "sam3_license_accepted", return_value=licensed), \
+                        mock.patch.object(local_worker, "discover_videos", return_value=[folder / "a.mp4"]), mock.patch.object(local_worker, "media_info", return_value=(10.0, 4, 2)), \
+                        mock.patch.object(local_worker, "native_frame_extractor", return_value=None), mock.patch.object(local_worker, "extract_frames_for_video", side_effect=extract):
+                    local_worker.expand_dataset(folder, payload, held_out=held_out)
+                frames = json.loads((root / "project.json").read_text(encoding="utf-8"))["frames"]
+                return commands, stages, local_worker.STATE.error, frames
+            finally:
+                local_worker.STATE.update(**before)
+
+    @staticmethod
+    def option(command, name):
+        return command[command.index(name) + 1]
+
+    def test_the_own_model_labels_only_the_new_candidates(self):
+        commands, stages, error, frames = self.expand({"category": "ball", "threshold": 0.12})
+        self.assertIsNone(error)
+        self.assertEqual([command[2] for command in commands], ["ml-label-detect"])
+        self.assertEqual(json.loads(self.option(commands[0], "--thresholds")), {"ball": 0.12})
+        self.assertEqual(stages, [(2, 2)])
+        self.assertEqual([("mlLabeling" in frame, frame["reviewStatus"]) for frame in frames], [(False, "reviewed"), (True, "candidate")])
+
+    def test_the_independent_test_uses_the_trained_classes(self):
+        commands, _stages, error, frames = self.expand({"threshold": 0.12}, held_out=True, known=["ball", "player"])
+        self.assertIsNone(error)
+        self.assertEqual(self.option(commands[0], "--categories"), "ball,player")
+        self.assertTrue(frames[1]["heldOut"])
+
+    def test_sam_votes_too_when_asked(self):
+        commands, stages, error, _frames = self.expand({"category": "ball", "threshold": 0.12, "samVotes": True}, licensed=True)
+        self.assertIsNone(error)
+        self.assertEqual([command[2] for command in commands], ["label", "ml-label-detect"])
+        self.assertEqual(stages, [(3, 4), (4, 4)])
+        self.assertEqual(json.loads(self.option(commands[1], "--thresholds")), {"ball": sam3_labeler.DEFAULT_THRESHOLDS["ball"]})
+
+    def test_a_missing_license_is_reported_before_any_extraction(self):
+        commands, _stages, error, frames = self.expand({"category": "ball", "samVotes": True})
+        self.assertIn("SAM License", error)
+        self.assertEqual((commands, len(frames)), ([], 1))
 
 
 class JobTests(unittest.TestCase):

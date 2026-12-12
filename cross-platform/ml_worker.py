@@ -40,7 +40,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import field_geometry  # standard library only: field outline per video
 import dataset_split  # standard library only: which images train, validate and test
 from dataset_split import is_imported_frame, split_frames, stable_bucket, trains_on
 import yolo_training  # standard library only at import; Ultralytics is optional (AGPL-3.0)
@@ -385,7 +384,7 @@ def preferred_run_checkpoint(run_dir: Path) -> Path | None:
 
 
 def newest_checkpoint(project_root: Path, size: str) -> Path | None:
-    """Return the checkpoint that autolabel/benchmark/train should treat as current.
+    """Return the checkpoint that labeling/benchmark/train should treat as current.
 
     The activated library revision (see activate_library_model) wins whenever it
     matches the requested model size; otherwise fall back to whatever the local
@@ -434,7 +433,7 @@ def active_model_classes(project_root: Path, size: str) -> set[str] | None:
 def active_model_manifest(project_root: Path, size: str) -> dict[str, Any] | None:
     """The full manifest of the currently activated library model for this size,
     or None if there is no such activation (see active_model_classes, which
-    returns just the classes - auto_label()/benchmark() need the full manifest
+    returns just the classes - labeling_detectors()/benchmark() need the full manifest
     to detect an "ensemble" combined model, which isn't backed by a single
     weights file the way a normal package is).
     """
@@ -1211,7 +1210,7 @@ def simulate_ball_tracking(args: argparse.Namespace) -> None:
 
     Prints exactly one JSON blob (the single-JSON action contract
     MLWorker.swift already uses for installModelPackage/activateModel, not
-    the streaming-progress contract autoLabel/train use) so a UI can resolve
+    the streaming-progress contract labeling/train use) so a UI can resolve
     tracking/coasting/lost client-side from the raw per-frame detections
     without another subprocess round trip per adjustment.
 
@@ -1478,13 +1477,6 @@ def simulation_package_model(project_root: Path, package_id: str, ball_category:
     return accelerated_model(model_class(pretrain_weights=str(weight_path), device=detect_device()), weight_path, size, language), size, classes, label
 
 
-def frame_has_category(frame: dict[str, Any], target_category: str) -> bool:
-    return any(
-        annotation.get("category") == target_category
-        for annotation in frame.get("annotations", [])
-    )
-
-
 def box_iou_xywh(first: tuple[float, float, float, float], second: tuple[float, float, float, float]) -> float:
     """Intersection over union for x/y/width/height boxes."""
     ax, ay, aw, ah = first
@@ -1494,87 +1486,6 @@ def box_iou_xywh(first: tuple[float, float, float, float], second: tuple[float, 
     intersection = max(0.0, right - left) * max(0.0, bottom - top)
     union = max(0.0, aw * ah) + max(0.0, bw * bh) - intersection
     return intersection / union if union > 0 else 0.0
-
-
-PERSON_SHAPED_CATEGORIES: frozenset[str] = frozenset({"player", "referee", "goalkeeper"})
-
-
-def field_membership_checker(
-    field_geometry: dict[str, Any] | None,
-) -> Callable[[str, float, float, float, float, float, float], bool] | None:
-    """Builds a per-run function deciding whether a detected person-shaped box's
-    feet fall inside the project's marked field outline - by request, so
-    auto-label only adds "player"/"referee"/"goalkeeper" boxes for people
-    actually standing on the field, not spectators, bench, or staff nearby.
-
-    field_geometry is the project's optional "fieldGeometry": at least four image
-    points as fractional (0..1) coordinates (so they apply however a given frame was
-    extracted/scaled), joined by straight lines into a closed outline in the image.
-    Four points can be the corners of a fully visible field; when the field leaves the
-    frame, points on the image edge give any other shape. Real sizes in meters are not
-    used (older projects may still store realWidth/realLength; they are ignored).
-    Returns None - "don't filter anything" - whenever geometry is absent, incomplete,
-    or OpenCV isn't installed, so a project without an outline behaves as before.
-    """
-    if not field_geometry:
-        return None
-    corners = field_geometry.get("corners")
-    if not corners or len(corners) < 4:
-        return None
-    try:
-        import cv2
-        import numpy as np
-    except ImportError:
-        return None
-
-    contour_cache: dict[tuple[float, float], Any] = {}
-
-    def is_inside_outline(
-        category: str, x1: float, y1: float, x2: float, y2: float, frame_width: float, frame_height: float
-    ) -> bool:
-        if category not in PERSON_SHAPED_CATEGORIES:
-            return True
-        key = (frame_width, frame_height)
-        if key not in contour_cache:
-            try:
-                contour_cache[key] = np.array(
-                    [[float(fx) * frame_width, float(fy) * frame_height] for fx, fy in corners], dtype=np.float32
-                ).reshape(-1, 1, 2)
-            except (TypeError, ValueError):
-                contour_cache[key] = None
-        contour = contour_cache[key]
-        if contour is None:
-            return True
-        # Pixel margin, about 0.5% of the frame diagonal - forgives a foot on the
-        # line or an imprecise click without letting in the bench or spectators.
-        margin_px = 0.005 * (frame_width ** 2 + frame_height ** 2) ** 0.5
-        distance = cv2.pointPolygonTest(contour, (float((x1 + x2) / 2.0), float(y2)), True)
-        return distance >= -margin_px
-
-    return is_inside_outline
-
-
-def field_membership_by_video(
-    document: dict[str, Any],
-) -> tuple[Callable[[str, float, float, float, float, float, float, str], bool] | None, bool]:
-    """Like field_membership_checker, but each frame is tested against the outline of its own
-    video (camera position, see field_geometry.py). Returns (checker, outline_present): checker
-    is None when no video has a usable outline (or OpenCV is missing); videos without an
-    outline are not filtered."""
-    videos = field_geometry.project_videos(document) or [""]
-    outlines = {video: field_geometry.geometry_for(document, video) for video in videos}
-    present = any(outlines.values())
-    checkers = {video: field_membership_checker(outline) for video, outline in outlines.items()}
-    if not any(checkers.values()):
-        return None, present
-
-    def is_on_field(category: str, x1: float, y1: float, x2: float, y2: float, frame_width: float, frame_height: float, video: str) -> bool:
-        if video not in checkers:
-            checkers[video] = field_membership_checker(field_geometry.geometry_for(document, video))
-        checker = checkers[video]
-        return True if checker is None else checker(category, x1, y1, x2, y2, frame_width, frame_height)
-
-    return is_on_field, present
 
 
 # Typical referee attire per supported sport, used only as a best-effort hint (see
@@ -1925,10 +1836,8 @@ def predict_boxes(
 ) -> dict[str, list[dict[str, Any]]]:
     """Run model over frames' images, returning each frame's raw detected boxes
     for target_categories (category/x/y/width/height/confidence, keyed by frame
-    id) without writing anything to the frame itself. Used by the
-    ensemble-disagreement comparison pass (see flag_ensemble_disagreement),
-    which only compares a second model's boxes against the ones the primary
-    pass already wrote and never persists them as annotations.
+    id) without writing anything to the frame itself. Used by the consistency check, which
+    compares a second detector's boxes with the stored ones.
     """
     wanted = set(target_categories)
     boxes_by_frame: dict[str, list[dict[str, Any]]] = {}
@@ -1994,144 +1903,6 @@ def compute_disagreement(
     return (unmatched_primary + unmatched_secondary) / total
 
 
-def flag_disagreement_with_florence(
-    project_root: Path,
-    frames: list[dict[str, Any]],
-    target_categories: list[str],
-    category_map: dict[str, str],
-    threshold: float,
-    language: str,
-    tier: str | None,
-) -> None:
-    """No second trained model installed: Florence-2 (MIT) is the second opinion for people and
-    the ball. Like the model comparison, it only flags frames, it never writes boxes."""
-    import teachers
-    compared = [category for category in target_categories if category in {"player", "ball", "puck"}]
-    if not compared:
-        return
-    model_id = teachers.tier_plan(tier or hardware_tier())["second"]
-    try:
-        model_dir = download_registry_model(project_root, model_id, language)
-        detector = teachers.Florence2Detector(model_dir, detect_device())
-        secondary_boxes = predict_boxes(detector, project_root, frames, compared, category_map, threshold, 1)
-    except Exception as error:  # the comparison is optional; auto-label itself already succeeded
-        emit(localized(language, f"Zweite Meinung (Florence-2) übersprungen: {error}", f"Second opinion (Florence-2) skipped: {error}"))
-        return
-    flagged = 0
-    for frame in frames:
-        primary = [box for box in frame.get("annotations", []) if box.get("category") in compared and box.get("source") == "auto"]
-        secondary = secondary_boxes.get(frame["id"], [])
-        if (primary or secondary) and compute_disagreement(primary, secondary) >= 0.3:
-            flags = frame.setdefault("reviewFlags", [])
-            if "ensemble-disagreement" not in flags:
-                flags.append("ensemble-disagreement")
-                flagged += 1
-    emit(localized(language, f"Zweite Meinung (Florence-2): {flagged} Bilder mit Abweichungen zur Prüfung markiert.", f"Second opinion (Florence-2): {flagged} frames with differences flagged for review."))
-
-
-def flag_ensemble_disagreement(
-    project_root: Path,
-    frames: list[dict[str, Any]],
-    target_categories: list[str],
-    category_map: dict[str, str],
-    active_manifest: dict[str, Any] | None,
-    threshold: float,
-    batch_size: int,
-    sport: str,
-    language: str,
-    tier: str | None = None,
-) -> None:
-    """Run a second, comparison-only model over the same frames/categories the
-    primary pass just auto-labeled, and flag frames where the two disagree
-    (compute_disagreement). Never writes the secondary model's boxes as
-    annotations. No-op when no second compatible model is installed. Prefers
-    the second-ranked model from the last benchmark run when one exists (see
-    benchmark()), otherwise the first other compatible library model found -
-    same library-glob discovery pattern benchmark() itself uses.
-    """
-    library_root = (project_root / "models" / "library").resolve()
-    if not library_root.is_dir():
-        flag_disagreement_with_florence(project_root, frames, target_categories, category_map, threshold, language, tier)
-        return
-    active_package_id = str((active_manifest or {}).get("packageID") or "")
-    ranked_ids: list[str] = []
-    latest_report_path = project_root / "benchmarks" / "latest.json"
-    if latest_report_path.is_file():
-        try:
-            report = load_json(latest_report_path)
-            if report.get("sport") == sport:
-                ranked_ids = [
-                    str(item.get("packageID"))
-                    for item in sorted(
-                        (item for item in report.get("results", []) if item.get("status") == "completed"),
-                        key=lambda item: item.get("rank") or math.inf,
-                    )
-                ]
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            ranked_ids = []
-
-    candidates: list[tuple[Path, dict[str, Any]]] = []
-    for manifest_path in sorted(library_root.glob("*/manifest.json")):
-        try:
-            manifest = load_json(manifest_path)
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            continue
-        package_id = str(manifest.get("packageID") or manifest_path.parent.name)
-        if manifest.get("sport") != sport or package_id == active_package_id:
-            continue
-        if not set(manifest.get("classes", [])).intersection(target_categories):
-            continue
-        candidates.append((manifest_path.parent, manifest))
-    if not candidates:
-        flag_disagreement_with_florence(project_root, frames, target_categories, category_map, threshold, language, tier)
-        return
-    candidates.sort(key=lambda item: ranked_ids.index(str(item[1].get("packageID"))) if str(item[1].get("packageID")) in ranked_ids else math.inf)
-    package_dir, manifest = candidates[0]
-    package_classes = [category for category in target_categories if category in set(manifest.get("classes", []))]
-    if not package_classes:
-        return
-
-    device = detect_device()
-    secondary_boxes: dict[str, list[dict[str, Any]]] = {}
-    try:
-        ensemble = manifest.get("ensemble")
-        if ensemble:
-            for member in ensemble.get("members", []):
-                member_categories = [category for category in package_classes if category in set(member.get("categories", []))]
-                if not member_categories:
-                    continue
-                member_model = ensemble_member_model(package_dir, member, language)
-                member_profile = training_profile(str(member["modelSize"]), device)
-                member_batch_size = member_profile["batch_size"] if device != "cpu" else 1
-                member_boxes = predict_boxes(member_model, project_root, frames, member_categories, category_map, threshold, member_batch_size)
-                for frame_id, boxes in member_boxes.items():
-                    secondary_boxes.setdefault(frame_id, []).extend(boxes)
-                del member_model
-        elif is_onnx_manifest(manifest):
-            model = load_onnx_package_model(package_dir, manifest, language)
-            secondary_boxes = predict_boxes(model, project_root, frames, package_classes, category_map, threshold, 1)
-            del model
-        else:
-            model_class = import_model_class(str(manifest["modelSize"]), language)
-            weight_path = (package_dir / "weights" / Path(str(manifest.get("weights", {}).get("file", ""))).name).resolve()
-            verify_weights_pickle_safety(weight_path, language, str(manifest.get("packageID") or weight_path.name))
-            model = accelerated_model(model_class(pretrain_weights=str(weight_path), device=device), weight_path, str(manifest["modelSize"]), language)
-            secondary_boxes = predict_boxes(model, project_root, frames, package_classes, category_map, threshold, batch_size)
-            del model
-    except Exception:
-        return
-
-    for frame in frames:
-        primary = [box for box in frame.get("annotations", []) if box.get("category") in package_classes and box.get("source") == "auto"]
-        secondary = secondary_boxes.get(frame["id"], [])
-        if not primary and not secondary:
-            continue
-        if compute_disagreement(primary, secondary) >= 0.3:
-            flags = frame.setdefault("reviewFlags", [])
-            if "ensemble-disagreement" not in flags:
-                flags.append("ensemble-disagreement")
-
-
 def flag_temporal_outliers(
     frames: list[dict[str, Any]],
     max_gap_seconds: float = 5.0,
@@ -2187,354 +1958,6 @@ def flag_temporal_outliers(
                     flags = frame.setdefault("reviewFlags", [])
                     if "temporal-outlier" not in flags:
                         flags.append("temporal-outlier")
-
-
-def run_autolabel_pass(
-    model: Any,
-    frames: list[dict[str, Any]],
-    target_categories: list[str],
-    category_map: dict[str, str],
-    threshold: float,
-    batch_size: int,
-    project_root: Path,
-    document: dict[str, Any],
-    language: str,
-    is_on_field: Callable[[str, float, float, float, float, float, float, str], bool] | None = None,
-    referee_clothing_match: Callable[[Any, tuple[float, float, float, float]], bool] | None = None,
-) -> tuple[int, int, int]:
-    """Run one model's detection pass over frames for target_categories, adding
-    boxes in place and persisting after every batch. Returns (processed_frames,
-    frames_with_detections, boxes_added) for this pass alone - auto_label() may
-    call this twice (once per model) when a category needs the base model as a
-    fallback for a class the active custom model doesn't know.
-
-    is_on_field, when given, additionally requires a person-shaped detection's
-    feet to fall inside the project's marked field boundaries (see
-    field_membership_checker) - other categories (ball, hoop, ...) are unaffected.
-
-    referee_clothing_match, when given, is checked against every newly added
-    "player" box on a frame that doesn't already have a "referee" annotation - a
-    match reclassifies that specific box to "referee" before it's saved, still
-    with source="auto" so it goes through the same manual review as any other
-    automatic suggestion. The caller is responsible for only passing this when
-    "referee" was actually requested for the overall run.
-    """
-    processed_frames = frames_with_detections = boxes_added = 0
-    for start in range(0, len(frames), batch_size):
-        batch_frames = frames[start : start + batch_size]
-        # Each frame may already have some of the selected categories (e.g. from
-        # an earlier single-category run) - only request/keep the ones it's still
-        # missing, so a frame with "ball" already present but not "player" gets
-        # just the player boxes added, not a duplicate set of ball boxes.
-        wanted_by_frame_id = {
-            frame["id"]: {category for category in target_categories if not frame_has_category(frame, category)}
-            for frame in batch_frames
-        }
-        pending = [frame for frame in batch_frames if wanted_by_frame_id[frame["id"]]]
-        if not pending:
-            continue
-        paths = [str(project_root / frame["relativePath"]) for frame in pending]
-        detections_batch = normalize_detection_batch(
-            model.predict(paths, threshold=threshold), len(pending)
-        )
-
-        for frame, detections in zip(pending, detections_batch):
-            wanted = wanted_by_frame_id[frame["id"]]
-            new_annotations = []
-            names = detections.data.get("class_name") if hasattr(detections, "data") else None
-            for index, box in enumerate(detections.xyxy):
-                if names is not None:
-                    detected_name = str(names[index])
-                else:
-                    class_id = int(detections.class_id[index])
-                    detected_name = "person" if class_id == 0 else "sports ball" if class_id == 32 else ""
-                category = category_map.get(detected_name)
-                if not category or category not in wanted:
-                    continue
-                x1, y1, x2, y2 = [float(value) for value in box]
-                if is_on_field is not None and not is_on_field(
-                    category, x1, y1, x2, y2, float(frame.get("width", 0)), float(frame.get("height", 0)),
-                    field_geometry.video_key(frame),
-                ):
-                    continue
-                confidence = float(detections.confidence[index])
-                new_annotations.append(
-                    {
-                        "id": str(uuid.uuid4()),
-                        "category": category,
-                        "x": max(x1, 0.0),
-                        "y": max(y1, 0.0),
-                        "width": max(x2 - x1, 1.0),
-                        "height": max(y2 - y1, 1.0),
-                        "confidence": confidence,
-                        "source": "auto",
-                    }
-                )
-            if (
-                referee_clothing_match is not None
-                and not frame_has_category(frame, "referee")
-                and any(item["category"] == "player" for item in new_annotations)
-            ):
-                # cv2 is guaranteed importable here - referee_clothing_checker()
-                # only ever returns a non-None matcher once it has confirmed that.
-                import cv2
-                image = cv2.imread(str(project_root / frame["relativePath"]), cv2.IMREAD_COLOR)
-                if image is not None:
-                    for item in new_annotations:
-                        if item["category"] != "player":
-                            continue
-                        box = (item["x"], item["y"], item["x"] + item["width"], item["y"] + item["height"])
-                        if referee_clothing_match(image, box):
-                            item["category"] = "referee"
-            frame["annotations"] = [*frame.get("annotations", []), *new_annotations]
-            processed_frames += 1
-            boxes_added += len(new_annotations)
-            if new_annotations:
-                frames_with_detections += 1
-        # Persist every completed batch so a later device/library error can be
-        # resumed without repeating the entire local inference run.
-        document["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        atomic_json(project_file(project_root), document)
-        emit(localized(
-            language,
-            f"Automatisch geprüft: {min(start + batch_size, len(frames))}/{len(frames)}",
-            f"Automatically checked: {min(start + batch_size, len(frames))}/{len(frames)}",
-        ))
-    return processed_frames, frames_with_detections, boxes_added
-
-
-def auto_label(args: argparse.Namespace) -> None:
-    project_root = Path(args.project).resolve()
-    document = require_project(project_root, args.language)
-    frames = document.get("frames", [])
-    if getattr(args, "candidate_only", False):
-        frames = [frame for frame in frames if frame.get("reviewStatus") == "candidate"]
-    if not frames:
-        raise SystemExit(localized(
-            args.language,
-            "Das Projekt enthält noch keine Frames.",
-            "The project does not contain any frames yet.",
-        ))
-
-    target_categories = list(dict.fromkeys(args.category))  # de-duplicate, keep order
-    category_map = detection_category_map(target_categories)
-    has_checkpoint = newest_checkpoint(project_root, args.model) is not None
-    # An activated library model's own manifest is authoritative about which classes it
-    # can actually detect (e.g. a model trained back when only "ball" was annotated still
-    # has just one class, even though the project has since grown "referee"/"player" too).
-    # Falling back to "any checkpoint => every category is fair game" here used to run a
-    # full inference pass for classes the active model provably cannot produce, wasting
-    # time and reporting a single misleading "0 boxes" that didn't distinguish "the model
-    # doesn't know this class yet" from "the model just didn't find anything this time".
-    known_classes = active_model_classes(project_root, args.model)
-    sport = str(document.get("sport", ""))
-    # Whether "referee" can be satisfied via the clothing heuristic instead of a
-    # dedicated trained class - it only has something to check once "player" is
-    # also being detected in this same run (the heuristic reclassifies generic
-    # person detections, it doesn't run its own detection pass).
-    clothing_checker = referee_clothing_checker(sport)
-    clothing_possible = clothing_checker is not None and "player" in target_categories
-
-    def category_is_supported(category: str) -> bool:
-        if known_classes is not None:
-            return category in known_classes
-        return has_checkpoint or category in {"ball", "puck", "player"}
-
-    unsupported: list[str] = []
-    base_fallback_categories: list[str] = []
-    clothing_fallback_categories: list[str] = []
-    for category in target_categories:
-        if category_is_supported(category):
-            continue
-        if category == "player":
-            # No trained "player" class (base model or a custom model missing it),
-            # but the generic Apache-2.0 base model can still find people via
-            # COCO's "person" class - run a second pass with the base model for
-            # just this category instead of skipping it outright.
-            base_fallback_categories.append(category)
-        elif category == "referee" and clothing_possible:
-            clothing_fallback_categories.append(category)
-        else:
-            unsupported.append(category)
-    for category in unsupported:
-        emit(localized(
-            args.language,
-            f"Das aktuell aktive Modell kennt die Klasse „{category}“ noch nicht. "
-            "Diese Klasse zunächst manuell markieren und ein eigenes Modell trainieren.",
-            f"The currently active model does not know the “{category}” class yet. "
-            "Annotate this class manually first and train a custom model.",
-        ))
-    if "referee" in target_categories and not clothing_possible and clothing_checker is not None and "player" not in target_categories:
-        emit(localized(
-            args.language,
-            "Für die Kleidungs-Erkennung von Schiedsrichtern muss „Spieler“ ebenfalls ausgewählt sein "
-            "(die Personenerkennung läuft darüber).",
-            "Detecting referees by clothing also requires “player” to be selected (person detection runs through it).",
-        ))
-    target_categories = [category for category in target_categories if category not in unsupported]
-    if not target_categories:
-        return
-    custom_categories = [
-        category for category in target_categories
-        if category not in base_fallback_categories and category not in clothing_fallback_categories
-    ]
-
-    if base_fallback_categories:
-        fallback_list = ", ".join(base_fallback_categories)
-        emit(localized(
-            args.language,
-            f"Für „{fallback_list}“ kennt das aktive Modell keine eigene Klasse; das allgemeine "
-            "Basismodell wird zusätzlich genutzt. Es erkennt Personen nur allgemein, nicht speziell "
-            "als Spieler - Zuschauer und Schiedsrichter können deshalb fälschlich als Spieler erscheinen.",
-            f"The active model has no dedicated class for “{fallback_list}”; the generic base model is "
-            "used in addition for it. It only detects people generically, not specifically as players - "
-            "spectators and referees may therefore be incorrectly labeled as players.",
-        ))
-    elif "player" in target_categories and not has_checkpoint:
-        emit(localized(
-            args.language,
-            "Hinweis: Das Basismodell liefert nur die Klasse „Person“. Zuschauer und Schiedsrichter "
-            "können deshalb fälschlich als Spieler erscheinen.",
-            "Note: The base model only provides the “person” class. Spectators and referees may "
-            "therefore be incorrectly labeled as players.",
-        ))
-
-    is_on_field, outline_present = field_membership_by_video(document)
-    if outline_present and is_on_field is not None:
-        emit(localized(
-            args.language,
-            "Spielfeldgrenzen aktiv: Nur Personen, die mit den Füßen auf dem für ihr Video markierten Feld stehen, werden berücksichtigt.",
-            "Field boundaries active: only people standing with their feet on the field marked for their video are considered.",
-        ))
-    elif outline_present and is_on_field is None:
-        emit(localized(
-            args.language,
-            "Spielfeldgrenzen konnten nicht angewendet werden (OpenCV fehlt oder die Markierung ist unvollständig).",
-            "Field boundaries could not be applied (OpenCV is missing or the marking is incomplete).",
-        ))
-
-    referee_clothing_match = clothing_checker if clothing_fallback_categories else None
-    if referee_clothing_match is not None:
-        emit(localized(
-            args.language,
-            "Kleidungs-Heuristik aktiv: Personen mit typischer Schiedsrichter-Kleidung werden als "
-            "„Schiedsrichter“ vorgeschlagen (weiterhin zur Prüfung markiert, keine Garantie).",
-            "Clothing heuristic active: people wearing typical referee attire are suggested as "
-            "“referee” (still flagged for review, not a guarantee).",
-        ))
-
-    already_present = {
-        category: sum(1 for frame in frames if frame_has_category(frame, category))
-        for category in target_categories
-    }
-    device = detect_device()
-    profile = training_profile(args.model, device)
-    batch_size = profile["batch_size"] if device != "cpu" else 1
-    category_list = ", ".join(target_categories)
-    tier = hardware_tier(getattr(args, "tier", None))
-    base_size = teacher_size(getattr(args, "teacher", None), tier)
-    emit(localized(
-        args.language,
-        f"Vorbeschriftung für „{category_list}“ nutzt {device.upper()} mit Batch {batch_size}.",
-        f"Pre-labeling for “{category_list}” uses {device.upper()} with batch {batch_size}.",
-    ))
-
-    processed_frames = frames_with_detections = boxes_added = 0
-
-    if custom_categories:
-        active_manifest = active_model_manifest(project_root, args.model)
-        ensemble = (active_manifest or {}).get("ensemble")
-        if ensemble:
-            # A combined/"baked" model: no single checkpoint knows every
-            # category, so run each member for only the categories it was
-            # assigned when the ensemble was built - the same two-pass
-            # accumulation pattern as the base-model fallback below, just
-            # generalized to N passes instead of a fixed two.
-            package_dir = (project_root / "models" / "library" / str(active_manifest["packageID"])).resolve()
-            for member in ensemble.get("members", []):
-                member_categories = [category for category in custom_categories if category in set(member.get("categories", []))]
-                if not member_categories:
-                    continue
-                member_model = ensemble_member_model(package_dir, member, args.language)
-                pass_processed, pass_with_detections, pass_boxes = run_autolabel_pass(
-                    member_model, frames, member_categories, category_map, args.threshold, batch_size,
-                    project_root, document, args.language, is_on_field, referee_clothing_match,
-                )
-                processed_frames += pass_processed
-                frames_with_detections += pass_with_detections
-                boxes_added += pass_boxes
-                del member_model
-        else:
-            # Without a trained model (or an imported ONNX one) the teacher - the largest base
-            # model the hardware tier allows - suggests people and the ball.
-            if has_checkpoint or active_library_manifest(project_root) is not None:
-                model = model_instance(project_root, args.model, trained=True, language=args.language)
-            else:
-                model = model_instance(project_root, base_size, trained=False, language=args.language)
-            pass_processed, pass_with_detections, pass_boxes = run_autolabel_pass(
-                model, frames, custom_categories, category_map, args.threshold, batch_size,
-                project_root, document, args.language, is_on_field, referee_clothing_match,
-            )
-            processed_frames += pass_processed
-            frames_with_detections += pass_with_detections
-            boxes_added += pass_boxes
-            del model
-
-    if base_fallback_categories:
-        base_model = model_instance(project_root, base_size, trained=False, language=args.language)
-        pass_processed, pass_with_detections, pass_boxes = run_autolabel_pass(
-            base_model, frames, base_fallback_categories, category_map, args.threshold, batch_size,
-            project_root, document, args.language, is_on_field, referee_clothing_match,
-        )
-        processed_frames += pass_processed
-        frames_with_detections += pass_with_detections
-        boxes_added += pass_boxes
-        del base_model
-
-    if getattr(args, "compare_models", False) and custom_categories:
-        flag_ensemble_disagreement(
-            project_root, frames, custom_categories, category_map,
-            active_model_manifest(project_root, args.model), args.threshold, batch_size,
-            sport, args.language, tier=tier,
-        )
-    if any(category in ("ball", "puck") for category in target_categories):
-        import teachers
-        interpolated = teachers.interpolate_ball(document.get("frames", []))
-        if interpolated:
-            emit(localized(args.language, f"{interpolated} Ball-Positionen zwischen nahen Bildern interpoliert (zur Prüfung markiert).", f"{interpolated} ball positions interpolated between nearby frames (marked for review)."))
-    flag_temporal_outliers(document.get("frames", []))
-
-    document["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    atomic_json(project_file(project_root), document)
-    skipped_existing = sum(already_present.values())
-    emit(localized(
-        args.language,
-        f"Vorbeschriftung für „{category_list}“ abgeschlossen: {boxes_added} Boxen in "
-        f"{frames_with_detections} von {processed_frames} geprüften Frames. "
-        f"{skipped_existing} Frame/Klasse-Kombinationen hatten bereits eine Markierung und wurden nicht überschrieben.",
-        f"Pre-labeling for “{category_list}” finished: {boxes_added} boxes in "
-        f"{frames_with_detections} of {processed_frames} checked frames. "
-        f"{skipped_existing} frame/class combinations already had an annotation and were not overwritten.",
-    ))
-    if boxes_added == 0:
-        emit(localized(
-            args.language,
-            f"Keine Treffer für „{category_list}“ oberhalb der Schwelle. Einige Beispiele manuell "
-            "markieren und danach trainieren; anschließend erneut automatisch markieren.",
-            f"No “{category_list}” detections above the threshold. Annotate a few examples manually, "
-            "train the model, and then run automatic detection again.",
-        ))
-    elif any(category in CATEGORY_ASPECT_BOUNDS for category in target_categories):
-        try:
-            refine_boxes(argparse.Namespace(project=str(project_root), language=args.language, method=getattr(args, "refine_method", "auto"), tier=tier))
-        except SystemExit as error:
-            emit(localized(
-                args.language,
-                f"OpenCV-Nachprüfung übersprungen: {error}",
-                f"Skipped OpenCV post-review: {error}",
-                f"Se omitió la revisión posterior con OpenCV: {error}",
-                f"Post-vérification OpenCV ignorée : {error}",
-            ))
 
 
 # --- Consistency check: two detectors, time, and the app-managed VLM -----------------------------
@@ -3700,7 +3123,7 @@ def activate_library_model(project_root: Path, manifest_path: Path, manifest: di
     ensemble = manifest.get("ensemble")
     weights_field = ""
     if ensemble:
-        # A combined model has no single checkpoint - auto_label()/benchmark()
+        # A combined model has no single checkpoint - labeling_detectors()/benchmark()
         # look up its members via active_model_manifest() instead of this
         # weights path, which stays blank (newest_checkpoint() already treats
         # a blank/invalid weights path as "no single checkpoint", the same
@@ -4912,7 +4335,7 @@ def combine_models(args: argparse.Namespace) -> None:
     each contributing only the categories it was assigned - e.g. one model's
     referee detection plus another's ball detection, as one deliverable.
 
-    This is an ensemble at inference time (auto_label()/benchmark() run each
+    This is an ensemble at inference time (labeling_detectors()/benchmark() run each
     member for its own categories and merge predictions), not real weight
     merging - RF-DETR's joint classification head makes true weight merging
     infeasible. Installs directly into this project's model library, like any
@@ -6528,20 +5951,6 @@ def build_parser() -> argparse.ArgumentParser:
     gpu_parser.add_argument("--app-version", default="")
     gpu_parser.add_argument("--language", default="de", choices=["de", "en", "es", "fr"])
     gpu_parser.set_defaults(func=gpu_diagnose)
-
-    label_parser = commands.add_parser("autolabel")
-    label_parser.add_argument("--project", required=True)
-    label_parser.add_argument("--model", choices=MODEL_CLASSES, default="nano")
-    label_parser.add_argument("--category", nargs="+", required=True)
-    label_parser.add_argument("--threshold", type=float, default=0.25)
-    label_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
-    label_parser.add_argument("--candidate-only", action="store_true")
-    label_parser.add_argument("--compare-models", action="store_true")
-    label_parser.add_argument("--teacher", choices=["auto", "nano", "small", "medium", "large"], default="auto",
-                              help="RF-DETR base model used while no trained model knows a class (auto: by hardware tier)")
-    label_parser.add_argument("--tier", choices=["auto", "strong", "medium", "weak"], default="auto")
-    label_parser.add_argument("--refine-method", choices=["auto", "sam2", "opencv"], default="auto")
-    label_parser.set_defaults(func=auto_label)
 
     refine_parser = commands.add_parser("refine-boxes")
     refine_parser.add_argument("--method", choices=["auto", "sam2", "opencv"], default="auto")
