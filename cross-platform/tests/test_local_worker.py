@@ -22,6 +22,7 @@ local_worker = importlib.util.module_from_spec(SPEC)
 # Never touch the real per-computer ML environment from a test.
 _os.environ.setdefault("RECO_ML_ENV", str(Path(_tempfile.mkdtemp(prefix="reco-ml-env-")) / "ml-env"))
 SPEC.loader.exec_module(local_worker)
+import worker_run  # noqa: E402 - found through the path local_worker was loaded from
 
 
 class GroundTruthTests(unittest.TestCase):
@@ -234,12 +235,12 @@ class SystemPythonSelectionTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.original_candidates = local_worker.python_candidates
-        self.original_version_of = local_worker.python_version_of
+        self.original_candidates = worker_run.python_candidates
+        self.original_version_of = worker_run.python_version_of
 
     def tearDown(self):
-        local_worker.python_candidates = self.original_candidates
-        local_worker.python_version_of = self.original_version_of
+        worker_run.python_candidates = self.original_candidates
+        worker_run.python_version_of = self.original_version_of
 
     def _fake(self, root: Path, versions: dict[str, tuple[int, int]]):
         paths = []
@@ -248,19 +249,19 @@ class SystemPythonSelectionTests(unittest.TestCase):
             path.write_text("")
             path.chmod(0o755)
             paths.append(path)
-        local_worker.python_candidates = lambda: paths
-        local_worker.python_version_of = lambda path: versions.get(path.name)
+        worker_run.python_candidates = lambda: paths
+        worker_run.python_version_of = lambda path: versions.get(path.name)
 
     def test_skips_python_3_9_and_picks_the_first_new_enough_interpreter(self):
         with tempfile.TemporaryDirectory() as temporary:
             self._fake(Path(temporary), {"python3": (3, 9), "python3.12": (3, 12), "python3.13": (3, 13)})
-            self.assertEqual(local_worker.system_python().name, "python3.12")
+            self.assertEqual(worker_run.system_python().name, "python3.12")
 
     def test_raises_a_helpful_error_when_only_old_pythons_exist(self):
         with tempfile.TemporaryDirectory() as temporary:
             self._fake(Path(temporary), {"python3": (3, 9)})
             with self.assertRaises(RuntimeError) as raised:
-                local_worker.system_python()
+                worker_run.system_python()
             self.assertIn("3.10", str(raised.exception))
 
 

@@ -44,8 +44,10 @@
    stays in `local_worker.py`. All test copies of the worker share one `STATE`, so tests must undo changes.
    Also done: `graphics_card.py` holds which card there is, the AMD/Intel choice and the ROCm state. Its functions
    look each other up there, so tests patch them on `graphics_card` (and on `local_worker` too if that calls them).
-   Next: `run_logged` with the AMD setup, test and diagnosis jobs (`record_gpu_problem` needs `JOBS`), then the rest.
-2. Then move sections out one per commit: ML labeling (~450 lines), AMD/ROCm on Windows.
+   Also done: `worker_run.py` runs the helper programs (`run_logged`, `run_json`, `find_ml_worker`, `system_python`),
+   `gpu_jobs.py` holds the AMD setup, card test and diagnosis report. Both need things from `local_worker` (job list,
+   "Set up ML"), which hands them over once with `gpu_jobs.connect()` instead of being imported.
+2. Next: move ML labeling out (~450 lines), then further sections, one per commit.
 3. In `ml_worker.py`: model registry, dataset export, consistency check.
 4. Last: split the long functions (`Handler`, `ml_action`, `train`).
 Each step: tests, `tsc` and the build must be green before committing. Pure moves must not change behaviour.

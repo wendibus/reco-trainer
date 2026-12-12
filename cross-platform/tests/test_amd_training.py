@@ -9,6 +9,7 @@ ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 
 import amd_training
+import gpu_jobs
 import graphics_card
 import local_worker
 import ml_worker
@@ -93,7 +94,7 @@ class WorkerTests(unittest.TestCase):
     def test_training_uses_the_rocm_python_when_switched_on(self):
         calls = self.run_action("train", {"language": "en"}, Path("C:/rocm/python.exe"))
         self.assertEqual(calls[0][0][0], str(Path("C:/rocm/python.exe")))
-        self.assertEqual(calls[0][1], local_worker.ROCM_TRAINING_ENV)
+        self.assertEqual(calls[0][1], graphics_card.ROCM_TRAINING_ENV)
         calls = self.run_action("train", {"language": "en"}, None)
         self.assertNotEqual(calls[0][0][0], str(Path("C:/rocm/python.exe")))
         self.assertIsNone(calls[0][1])
@@ -104,7 +105,7 @@ class WorkerTests(unittest.TestCase):
             calls = self.run_action("train-batch", {"language": "en", "models": models, "yoloLicenseAccepted": True}, Path("C:/rocm/python.exe"), yolo_on_card=True)
             self.assertEqual(calls[0][0][0], rocm)
             self.assertNotIn("--rfdetr-python", calls[0][0])
-            self.assertEqual(calls[0][1], local_worker.ROCM_TRAINING_ENV)
+            self.assertEqual(calls[0][1], graphics_card.ROCM_TRAINING_ENV)
 
     def test_a_batch_with_yolo_trains_only_rfdetr_on_the_card(self):
         calls = self.run_action("train-batch", {"language": "en", "models": ["nano", "yolo-nano"], "yoloLicenseAccepted": True}, Path("C:/rocm/python.exe"))
@@ -120,20 +121,20 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(calls[0][0][0], str(Path("C:/rocm/python.exe")))
 
     def test_a_rocm_training_crash_does_not_start_the_directml_report(self):
-        with mock.patch.object(local_worker, "amd_choice", return_value="yes"), \
-                mock.patch.object(local_worker, "rocm_status", return_value={"enabled": True}), \
-                mock.patch.object(local_worker, "record_gpu_problem") as report:
-            local_worker.record_job_failure("train", "exited with code 1")
+        with mock.patch.object(gpu_jobs, "amd_choice", return_value="yes"), \
+                mock.patch.object(gpu_jobs, "rocm_status", return_value={"enabled": True}), \
+                mock.patch.object(gpu_jobs, "record_gpu_problem") as report:
+            gpu_jobs.record_job_failure("train", "exited with code 1")
             report.assert_not_called()
-            local_worker.record_job_failure("autolabel", "exited with code 1")
+            gpu_jobs.record_job_failure("autolabel", "exited with code 1")
             report.assert_called_once()
 
 
 class TargetFamilyTests(unittest.TestCase):
     def test_every_rocm_process_skips_the_offload_arch_lookup(self):
         # AMD's rocm_sdk runs offload-arch unless this is set; on paths with spaces that fails noisily.
-        self.assertEqual(local_worker.ROCM_TRAINING_ENV["ROCM_SDK_TARGET_FAMILY"], "custom")
-        self.assertEqual(ml_worker.ROCM_STEP_ENV, local_worker.ROCM_TRAINING_ENV)
+        self.assertEqual(graphics_card.ROCM_TRAINING_ENV["ROCM_SDK_TARGET_FAMILY"], "custom")
+        self.assertEqual(ml_worker.ROCM_STEP_ENV, graphics_card.ROCM_TRAINING_ENV)
 
 
 class YoloOnCardTests(unittest.TestCase):
@@ -150,13 +151,13 @@ class YoloOnCardTests(unittest.TestCase):
 
     def test_a_failed_install_leaves_yolo_on_the_cpu(self):
         with tempfile.TemporaryDirectory() as temporary, \
-                mock.patch.object(local_worker, "rocm_folder", return_value=Path(temporary)), \
-                mock.patch.object(local_worker, "run_logged", side_effect=RuntimeError("pip failed")), \
-                mock.patch.object(local_worker.subprocess, "run", return_value=mock.Mock(returncode=1)):
-            self.assertFalse(local_worker.ensure_yolo_rocm(Path("C:/rocm/python.exe")))
-        with mock.patch.object(local_worker.subprocess, "run", return_value=mock.Mock(returncode=0)), \
-                mock.patch.object(local_worker, "run_logged") as install:
-            self.assertTrue(local_worker.ensure_yolo_rocm(Path("C:/rocm/python.exe")))
+                mock.patch.object(gpu_jobs, "rocm_folder", return_value=Path(temporary)), \
+                mock.patch.object(gpu_jobs, "run_logged", side_effect=RuntimeError("pip failed")), \
+                mock.patch.object(gpu_jobs.subprocess, "run", return_value=mock.Mock(returncode=1)):
+            self.assertFalse(gpu_jobs.ensure_yolo_rocm(Path("C:/rocm/python.exe")))
+        with mock.patch.object(gpu_jobs.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(gpu_jobs, "run_logged") as install:
+            self.assertTrue(gpu_jobs.ensure_yolo_rocm(Path("C:/rocm/python.exe")))
             install.assert_not_called()
 
 
@@ -181,14 +182,14 @@ class SetupTests(unittest.TestCase):
                     python.parent.mkdir(parents=True, exist_ok=True)
                     python.write_text("")
 
-            with mock.patch.object(local_worker, "rocm_folder", return_value=folder), \
-                    mock.patch.object(local_worker, "rocm_status", return_value={"ready": False}), \
-                    mock.patch.object(local_worker, "ml_venv", return_value=main.parent), \
-                    mock.patch.object(local_worker, "venv_python_path", return_value=main), \
+            with mock.patch.object(gpu_jobs, "rocm_folder", return_value=folder), \
+                    mock.patch.object(gpu_jobs, "rocm_status", return_value={"ready": False}), \
+                    mock.patch.object(gpu_jobs, "ml_venv", return_value=main.parent), \
+                    mock.patch.object(gpu_jobs, "venv_python_path", return_value=main), \
                     mock.patch.object(amd_training, "find_python312", return_value="C:/Python312/python.exe"), \
-                    mock.patch.object(local_worker, "run_logged", side_effect=fake_logged), \
-                    mock.patch.object(local_worker.subprocess, "run", side_effect=fake_run):
-                local_worker.rocm_setup_action({})
+                    mock.patch.object(gpu_jobs, "run_logged", side_effect=fake_logged), \
+                    mock.patch.object(gpu_jobs.subprocess, "run", side_effect=fake_run):
+                gpu_jobs.rocm_setup_action({})
             return commands, amd_training.read_state(folder), local_worker.STATE.error
 
     def test_setup_installs_in_order_and_switches_on_after_the_check(self):

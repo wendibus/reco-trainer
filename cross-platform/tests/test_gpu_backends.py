@@ -17,7 +17,10 @@ from unittest import mock
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 
+import gpu_jobs  # noqa: E402
 import graphics_card  # noqa: E402
+import worker_run  # noqa: E402
+from worker_state import LocalState  # noqa: E402
 
 
 def load_module(name: str, path: Path):
@@ -188,8 +191,8 @@ class SetupTests(unittest.TestCase):
 
     def test_directml_replaces_onnxruntime(self):
         commands: list[list[str]] = []
-        with mock.patch.object(local_worker, "run_logged", side_effect=commands.append):
-            local_worker.install_directml_runtime(Path("python"))
+        with mock.patch.object(gpu_jobs, "run_logged", side_effect=commands.append):
+            gpu_jobs.install_directml_runtime(Path("python"))
         self.assertEqual(commands[0][-3:], ["uninstall", "-y", "onnxruntime"])
         self.assertEqual(commands[1][-4:], ["install", "--force-reinstall", "--no-deps", "onnxruntime-directml"])
 
@@ -200,8 +203,8 @@ class SetupTests(unittest.TestCase):
             commands.append(command)
             if command[-1] == "onnxruntime-directml":
                 raise RuntimeError("no matching distribution")
-        with mock.patch.object(local_worker, "run_logged", side_effect=run):
-            local_worker.install_directml_runtime(Path("python"))
+        with mock.patch.object(gpu_jobs, "run_logged", side_effect=run):
+            gpu_jobs.install_directml_runtime(Path("python"))
         self.assertEqual(commands[-1][-1], "onnxruntime")
 
 
@@ -269,86 +272,94 @@ class AmdChoiceTests(unittest.TestCase):
 
 class GpuProblemTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(mock.patch.object(local_worker, "STATE", local_worker.LocalState()))
-        self.submit = self.enterContext(mock.patch.object(local_worker.JOBS, "submit"))
+        self.state = LocalState()
+        self.enterContext(mock.patch.object(gpu_jobs, "STATE", self.state))
+        self.enterContext(mock.patch.object(worker_run, "STATE", self.state))
+        self.submit = self.enterContext(mock.patch.object(gpu_jobs, "submit_job"))
 
     def test_first_fallback_after_yes_queues_one_diagnosis(self):
-        local_worker.STATE.operation = "autolabel"
-        local_worker.STATE.log = ["loading model", "ONNX Runtime failed"]
-        with mock.patch.object(local_worker, "amd_choice", return_value="yes"):
-            local_worker.record_gpu_problem(json.dumps({"reason": "DML device removed", "traceback": "Traceback ..."}))
-            local_worker.record_gpu_problem(json.dumps({"reason": "again"}))
+        self.state.operation = "autolabel"
+        self.state.log = ["loading model", "ONNX Runtime failed"]
+        with mock.patch.object(gpu_jobs, "amd_choice", return_value="yes"):
+            gpu_jobs.record_gpu_problem(json.dumps({"reason": "DML device removed", "traceback": "Traceback ..."}))
+            gpu_jobs.record_gpu_problem(json.dumps({"reason": "again"}))
         self.assertEqual(self.submit.call_count, 1)
-        self.assertEqual(self.submit.call_args.args[:3], ("gpu-diagnose", local_worker.gpu_diagnose_action, {"trigger": "problem"}))
-        problem = local_worker.STATE.gpu_problem
+        self.assertEqual(self.submit.call_args.args[:3], ("gpu-diagnose", gpu_jobs.gpu_diagnose_action, {"trigger": "problem"}))
+        problem = self.state.gpu_problem
         self.assertEqual((problem["reason"], problem["operation"]), ("again", "autolabel"))
         self.assertIn("loading model", problem["log"])
-        status = local_worker.gpu_status()["problem"]
+        status = gpu_jobs.gpu_status()["problem"]
         self.assertNotIn("log", status)  # the status poll stays small
 
     def test_no_diagnosis_without_yes_or_during_one(self):
-        with mock.patch.object(local_worker, "amd_choice", return_value="no"):
-            local_worker.record_gpu_problem("not json")
-        self.assertEqual(local_worker.STATE.gpu_problem["reason"], "not json")
-        local_worker.STATE.gpu_problem = None
-        local_worker.STATE.gpu_diagnosing = True
-        with mock.patch.object(local_worker, "amd_choice", return_value="yes"):
-            local_worker.record_gpu_problem(json.dumps({"reason": "inside the diagnosis"}))
-        self.assertIsNone(local_worker.STATE.gpu_problem)
+        with mock.patch.object(gpu_jobs, "amd_choice", return_value="no"):
+            gpu_jobs.record_gpu_problem("not json")
+        self.assertEqual(self.state.gpu_problem["reason"], "not json")
+        self.state.gpu_problem = None
+        self.state.gpu_diagnosing = True
+        with mock.patch.object(gpu_jobs, "amd_choice", return_value="yes"):
+            gpu_jobs.record_gpu_problem(json.dumps({"reason": "inside the diagnosis"}))
+        self.assertIsNone(self.state.gpu_problem)
         self.submit.assert_not_called()
 
     def test_run_logged_picks_up_the_fallback_line(self):
         line = "RECO_GPU_FALLBACK " + json.dumps({"reason": "DML failed"})
-        with mock.patch.object(local_worker, "record_gpu_problem") as record, \
-                mock.patch.object(local_worker, "gpu_environment", return_value={}):
-            local_worker.run_logged([sys.executable, "-c", f"print({line!r}); print('done')"])
+        with mock.patch.object(worker_run, "gpu_fallback_handler") as record, \
+                mock.patch.object(worker_run, "gpu_environment", return_value={}):
+            worker_run.run_logged([sys.executable, "-c", f"print({line!r}); print('done')"])
         record.assert_called_once_with(line.removeprefix("RECO_GPU_FALLBACK "))
-        self.assertNotIn(line, local_worker.STATE.log)
+        self.assertNotIn(line, self.state.log)
 
     def test_a_crashed_job_after_yes_starts_the_diagnosis(self):
-        local_worker.STATE.log = ["OSError: [WinError 126] onnxruntime.dll"]
-        with mock.patch.object(local_worker, "amd_choice", return_value="yes"):
-            local_worker.record_job_failure("gpu-test", "ignored: the test reports itself")
-            local_worker.record_job_failure("autolabel", "The local ML worker exited with code 1.")
+        self.state.log = ["OSError: [WinError 126] onnxruntime.dll"]
+        with mock.patch.object(gpu_jobs, "amd_choice", return_value="yes"):
+            gpu_jobs.record_job_failure("gpu-test", "ignored: the test reports itself")
+            gpu_jobs.record_job_failure("autolabel", "The local ML worker exited with code 1.")
         self.assertEqual(self.submit.call_count, 1)
-        problem = local_worker.STATE.gpu_problem
+        problem = self.state.gpu_problem
         self.assertEqual((problem["reason"], problem["operation"]), ("The local ML worker exited with code 1.", "autolabel"))
         self.assertIn("OSError: [WinError 126] onnxruntime.dll", problem["log"])
 
     def test_a_crashed_job_without_yes_is_not_a_gpu_problem(self):
-        with mock.patch.object(local_worker, "amd_choice", return_value=None):
-            local_worker.record_job_failure("train", "exited with code 1")
-        self.assertIsNone(local_worker.STATE.gpu_problem)
+        with mock.patch.object(gpu_jobs, "amd_choice", return_value=None):
+            gpu_jobs.record_job_failure("train", "exited with code 1")
+        self.assertIsNone(self.state.gpu_problem)
         self.submit.assert_not_called()
 
     def test_exit_code_error_names_the_last_exception(self):
         script = "import sys; print('loading'); print('OSError: [WinError 126] DirectML.dll'); sys.exit(1)"
-        with mock.patch.object(local_worker, "gpu_environment", return_value={}), \
+        with mock.patch.object(worker_run, "gpu_environment", return_value={}), \
                 self.assertRaisesRegex(RuntimeError, r" 1\D*\(OSError: \[WinError 126\] DirectML.dll\)"):
-            local_worker.run_logged([sys.executable, "-c", script])
+            worker_run.run_logged([sys.executable, "-c", script])
 
     def test_a_crashing_diagnosis_still_writes_a_report(self):
         folder = Path(self.enterContext(_tempdir()))
-        local_worker.STATE.log = ["GPU diagnosis: DirectML: RF-DETR Nano …"]
-        with mock.patch.object(local_worker, "diagnostics_dir", return_value=folder), \
-                mock.patch.object(local_worker, "run_logged", side_effect=RuntimeError("exited with code 3221225477")), \
-                mock.patch.object(local_worker, "find_ml_worker", return_value=Path("ml_worker.py")), \
-                mock.patch.object(local_worker, "amd_offer", return_value=None):
-            summary = local_worker.run_gpu_diagnosis("test")
+        self.state.log = ["GPU diagnosis: DirectML: RF-DETR Nano …"]
+        with mock.patch.object(gpu_jobs, "diagnostics_dir", return_value=folder), \
+                mock.patch.object(gpu_jobs, "run_logged", side_effect=RuntimeError("exited with code 3221225477")), \
+                mock.patch.object(gpu_jobs, "find_ml_worker", return_value=Path("ml_worker.py")), \
+                mock.patch.object(gpu_jobs, "amd_offer", return_value=None):
+            summary = gpu_jobs.run_gpu_diagnosis("test")
         self.assertFalse(summary["ok"])
         report = Path(summary["reportPath"]).read_text(encoding="utf-8")
         self.assertIn("3221225477", report)
         self.assertIn("DirectML: RF-DETR Nano", report)
         self.assertEqual(list(folder.glob("context-*.json")), [])
-        self.assertFalse(local_worker.STATE.gpu_diagnosing)
-        with mock.patch.object(local_worker, "diagnostics_dir", return_value=folder):
-            self.assertIn("3221225477", local_worker.gpu_report_text()["text"])
+        self.assertFalse(self.state.gpu_diagnosing)
+        with mock.patch.object(gpu_jobs, "diagnostics_dir", return_value=folder):
+            self.assertIn("3221225477", gpu_jobs.gpu_report_text()["text"])
 
     def test_report_endpoint_only_reads_the_diagnostics_folder(self):
         folder = Path(self.enterContext(_tempdir()))
-        local_worker.STATE.gpu_diagnosis = {"id": "x", "reportPath": str(Path(__file__))}
-        with mock.patch.object(local_worker, "diagnostics_dir", return_value=folder), self.assertRaises(RuntimeError):
-            local_worker.gpu_report_text()
+        self.state.gpu_diagnosis = {"id": "x", "reportPath": str(Path(__file__))}
+        with mock.patch.object(gpu_jobs, "diagnostics_dir", return_value=folder), self.assertRaises(RuntimeError):
+            gpu_jobs.gpu_report_text()
+
+
+    def test_the_worker_is_connected(self):
+        """Without connect() a failing card would never start the report, and "yes" could not set up ML."""
+        self.assertEqual(worker_run.gpu_fallback_handler, gpu_jobs.record_gpu_problem)
+        self.assertTrue(callable(gpu_jobs.set_up_ml))
 
 
 class FallbackSignalTests(unittest.TestCase):

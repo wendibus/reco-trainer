@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 import local_worker
 import ml_worker
+import worker_run
 import yolo_training
 
 
@@ -95,8 +96,8 @@ class AppVersionTests(unittest.TestCase):
     def test_packaged_version_file_is_read_when_package_json_is_gone(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "version.json").write_text('{"version": "9.9.9"}')
-            with mock.patch.object(local_worker, "BASE_DIR", Path(folder)):
-                self.assertEqual(local_worker.app_version(), "9.9.9")
+            with mock.patch.object(worker_run, "BASE_DIR", Path(folder)):
+                self.assertEqual(worker_run.app_version(), "9.9.9")
 
     def test_packaging_writes_the_version_file_for_windows_and_linux(self):
         script = (ROOT / "scripts" / "package-platforms.sh").read_text(encoding="utf-8")

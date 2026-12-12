@@ -23,7 +23,6 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,24 +36,30 @@ import sam3_labeler  # standard library only at module level: ML labeling with S
 import teachers  # standard library only at module level: hardware tiers
 import vlm  # standard library only: the app-managed VLM (llama-server + Qwen3.5)
 import yolo_training  # standard library only at import; installs Ultralytics on request
+from gpu_jobs import (  # standard library only: AMD setup, card test, diagnosis report
+    connect as connect_gpu_jobs,
+    ensure_yolo_rocm,
+    gpu_diagnose_action,
+    gpu_report_text,
+    gpu_status,
+    gpu_test_action,
+    install_directml_runtime,
+    record_job_failure,
+    rocm_setup_action,
+)
 from graphics_card import (  # standard library only: which card, AMD choice, ROCm state
     _ACCELERATOR_CACHE,
-    amd_choice,
-    amd_offer,
     detect_nvidia_gpu_name,
     detected_tier,
-    gpu_environment,
     hardware_summary,
     nvidia_vram_gb,
     remember_rocm_problem,
     rocm_folder,
     rocm_status,
-    ROCM_TRAINING_ENV,
     rocm_training_env,
     rocm_training_executable,
     save_amd_choice,
     set_rocm_enabled,
-    _TIER_CACHE,
     wants_directml,
 )
 from worker_base import (  # standard library only: files, processes, environments
@@ -64,16 +69,22 @@ from worker_base import (  # standard library only: files, processes, environmen
     MIN_PYTHON,
     ml_venv,
     OperationCancelled,
-    popen_tracked,
-    python_candidates,
     python_version_of,
     raise_if_cancelled,
     run_extraction_command,
     shared_ml_env_dir,
     terminate_active_processes,
-    untrack,
     utc_now,
     venv_python_path,
+)
+from worker_run import (  # standard library only: running ml_worker, pip and the labelers
+    app_version,
+    cancelled_message,
+    find_ml_worker,
+    LAST_USER_ERROR,
+    run_json,
+    run_logged,
+    system_python,
 )
 from worker_state import STATE, LocalState, localized, notify_change, wait_for_change  # noqa: F401 - LocalState for the tests
 
@@ -115,17 +126,6 @@ SPORT_CATEGORIES = {
 def tier_argument(payload: dict) -> str:
     tier = str(payload.get("tier") or "auto")
     return tier if tier in teachers.TIERS else "auto"
-
-
-def app_version() -> str:
-    """Version of this worker: payload.json (Mac payload), version.json (Windows/Linux packages)
-    or package.json (Docker, source checkout)."""
-    for name in ("payload.json", "version.json", "package.json"):
-        try:
-            return str(json.loads((BASE_DIR / name).read_text(encoding="utf-8"))["version"])
-        except (OSError, ValueError, KeyError):
-            continue
-    return "unknown"
 
 
 def log_text() -> str:
@@ -238,14 +238,6 @@ def status_snapshot() -> dict:
     current = jobs["current"]
     data["cancellable"] = bool(current and current["cancellable"] and current["status"] == "running")
     return data
-
-
-class WorkerUserError(RuntimeError):
-    """ml_worker stopped with a message for the user (exit code 3), not a crash."""
-
-
-# The last such message, so record_job_failure does not treat it as a graphics card failure.
-LAST_USER_ERROR: dict[str, str | None] = {"message": None}
 
 
 def output_snapshot(directories: list[Path]) -> dict[Path, float]:
@@ -2443,17 +2435,6 @@ def simulation_gaps_to_candidates(payload: dict) -> None:
             scratch.unlink(missing_ok=True)
 
 
-def find_ml_worker() -> Path:
-    candidates = [
-        BASE_DIR / "ml_worker.py",
-        BASE_DIR.parent / "reco-trainer-mac" / "Sources" / "RecoTrainerMac" / "Resources" / "ml_worker.py",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    raise RuntimeError(localized("Der lokale RF-DETR-Worker wurde nicht gefunden.", "The local RF-DETR worker was not found.", "No se encontró el proceso local de RF-DETR.", "Le processus RF-DETR local est introuvable."))
-
-
 def ml_setup_target(root: Path, venv: Path) -> Path:
     """"Set up ML" repairs the environment in use. One remembered from another project is
     only reused while it works; a too old one is replaced by the shared one and never
@@ -2464,21 +2445,6 @@ def ml_setup_target(root: Path, venv: Path) -> Path:
         return venv
     existing = python_version_of(venv_python_path(venv))
     return venv if existing is not None and existing >= MIN_PYTHON else shared / "venv"
-
-
-def system_python() -> Path:
-    """First installed Python >= 3.10 (3.12/3.11 preferred) - rfdetr>=1.9 cannot be installed with older ones."""
-    for candidate in python_candidates():
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            version = python_version_of(candidate)
-            if version is not None and version >= MIN_PYTHON:
-                return candidate
-    raise RuntimeError(localized(
-        "Es wurde kein Python 3.10 oder neuer gefunden (empfohlen: 3.12). Bitte installieren (z. B. python.org oder „brew install python@3.12“) und „ML einrichten“ erneut starten.",
-        "No Python 3.10 or newer was found (recommended: 3.12). Please install it (e.g. python.org or `brew install python@3.12`) and run \u201cSet up ML\u201d again.",
-        "No se encontró Python 3.10 o posterior (recomendado: 3.12). Instálalo (p. ej. python.org o «brew install python@3.12») y vuelve a ejecutar «Configurar ML».",
-        "Aucun Python 3.10 ou plus récent n’a été trouvé (recommandé : 3.12). Installez-le (p. ex. python.org ou « brew install python@3.12 ») puis relancez « Configurer ML ».",
-    ))
 
 
 def yolo_installed(venv_python: Path) -> bool:
@@ -2507,144 +2473,6 @@ def ensure_yolo(venv_python: Path, license_accepted: bool) -> None:
     ))
     for arguments in yolo_training.INSTALL_ARGS:
         run_logged([str(venv_python), "-m", "pip", "install", *arguments])
-
-
-def run_logged(command: list[str], extra_env: dict[str, str] | None = None) -> dict | None:
-    # Without an explicit UTF-8 encoding on both ends, a subprocess whose stdout
-    # is piped (not a real terminal) falls back to the OS's locale-preferred
-    # encoding to decide how to write text - on Windows that's typically a
-    # legacy codepage like cp1252, not UTF-8. Training output that includes any
-    # non-ASCII character (e.g. RF-DETR's rich-rendered metrics tables use
-    # box-drawing characters) then crashes the child with a raw
-    # UnicodeEncodeError instead of completing. PYTHONIOENCODING fixes the
-    # child's own writes; encoding="utf-8" here fixes how this parent process
-    # decodes what it reads back.
-    process = popen_tracked(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-        bufsize=1, env={**os.environ, **gpu_environment(), "PYTHONUNBUFFERED": "1", "PYTORCH_ENABLE_MPS_FALLBACK": "1", "PYTHONIOENCODING": "utf-8", **(extra_env or {})},
-    )
-    assert process.stdout is not None
-    last_json: dict | None = None
-    error_line: str | None = None
-    user_error: str | None = None
-    try:
-        for line in process.stdout:
-            if EXCEPTION_LINE.match(line.strip()):
-                error_line = line.strip()[:400]
-            if line.startswith("{"):
-                # A command's result (for example a dataset export summary) - not log text.
-                try:
-                    last_json = json.loads(line)
-                    continue
-                except ValueError:
-                    pass
-            if line.startswith("RECO_USER_ERROR "):
-                user_error = line.removeprefix("RECO_USER_ERROR ").strip()
-                STATE.append_log(user_error)
-                continue
-            if line.startswith("RECO_GPU_FALLBACK "):
-                record_gpu_problem(line.removeprefix("RECO_GPU_FALLBACK ").strip())
-                continue
-            stage = STAGE_LINE.match(line.strip())
-            if stage:
-                STATE.update(stage={"index": int(stage.group(1)), "count": int(stage.group(2)), "label": stage.group(3).strip()}, progress=0.0)
-                continue
-            progress = PROGRESS_LINE.match(line.strip())
-            if progress:
-                if int(progress.group(2)) > 0:
-                    STATE.update(progress=min(0.99, int(progress.group(1)) / int(progress.group(2))))
-                continue
-            STATE.append_log(line)
-            clean = line.strip()
-            match = re.search(r"(?:^|\s)(\d+)\s*/\s*(\d+)(?:\s|$)", clean)
-            # Library warnings, indented continuation lines and timestamped library logs stay in
-            # the log but do not replace the status line shown in the progress window.
-            noise = (
-                not clean or line[:1].isspace() or "warn" in clean.lower() or "site-packages" in clean
-                or clean.startswith(("[20", "Traceback", "W1", "I1")) or clean[0] in "│┃└┌├┏┡┗┣━─╭╰═║╘╞╔╚"
-            )
-            values = {} if noise else {"message": clean}
-            if match and int(match.group(2)) > 0 and not noise:
-                values["progress"] = min(0.99, int(match.group(1)) / int(match.group(2)))
-            if values:
-                STATE.update(**values)
-        code = process.wait()
-    finally:
-        untrack(process)
-        if hasattr(process.stdout, "close"):
-            process.stdout.close()
-    if CANCEL_REQUESTED.is_set():
-        raise OperationCancelled()
-    if code == 3 and user_error:
-        LAST_USER_ERROR["message"] = user_error
-        raise WorkerUserError(user_error)
-    if code != 0:
-        # The bare exit code tells a remote tester nothing; name the last exception the
-        # worker printed so the error dialog already points at the cause.
-        cause = f" ({error_line})" if error_line else ""
-        raise RuntimeError(localized(f"Lokaler ML-Worker wurde mit Code {code} beendet.{cause}", f"The local ML worker exited with code {code}.{cause}", f"El proceso local de ML terminó con el código {code}.{cause}", f"Le processus ML local s’est terminé avec le code {code}.{cause}"))
-    return last_json
-
-
-# "ValueError: ...", "onnxruntime.capi...Fail: ...", "OSError: [WinError 126] ..."
-EXCEPTION_LINE = re.compile(r"^[A-Za-z_][\w.]*(?:Error|Exception|Fail|Failure)\b:?")
-
-
-PROGRESS_LINE = re.compile(r"^RECO_PROGRESS (\d+) (\d+)\s*$")
-# Multi-step ml_worker commands announce "RECO_STAGE <index> <count> <label>".
-STAGE_LINE = re.compile(r"^RECO_STAGE (\d+) (\d+) (.*)$")
-
-
-def run_json(command: list[str], on_progress: Callable[[int, int], None] | None = None) -> dict:
-    """Like run_logged, but for single-JSON actions (ml_worker.py subcommands
-    that print exactly one JSON blob and nothing else instead of a progress
-    stream) - captures stdout and parses it instead of logging it line by
-    line. Same UTF-8 fix as run_logged (see its comment) applies here too.
-
-    Such actions may report progress as "RECO_PROGRESS <done> <total>" lines on
-    stderr (stdout stays reserved for the result); those go to on_progress and
-    are kept out of any error message.
-    """
-    process = popen_tracked(
-        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-        env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTORCH_ENABLE_MPS_FALLBACK": "1", "PYTHONIOENCODING": "utf-8"},
-    )
-    stderr_lines: list[str] = []
-
-    def read_stderr() -> None:
-        assert process.stderr is not None
-        for line in process.stderr:
-            match = PROGRESS_LINE.match(line)
-            if match:
-                if on_progress:
-                    on_progress(int(match.group(1)), int(match.group(2)))
-            else:
-                stderr_lines.append(line)
-
-    reader = threading.Thread(target=read_stderr, daemon=True)
-    reader.start()
-    assert process.stdout is not None
-    try:
-        stdout = process.stdout.read()
-        returncode = process.wait()
-        reader.join()
-    finally:
-        untrack(process)
-        if hasattr(process.stdout, "close"):
-            process.stdout.close()
-    if CANCEL_REQUESTED.is_set():
-        raise OperationCancelled()
-    user_error = next((line.removeprefix("RECO_USER_ERROR ").strip() for line in stdout.splitlines() if line.startswith("RECO_USER_ERROR ")), None)
-    if returncode == 3 and user_error:
-        LAST_USER_ERROR["message"] = user_error
-        raise WorkerUserError(user_error)
-    if returncode != 0:
-        raise RuntimeError("".join(stderr_lines).strip() or stdout.strip() or localized(f"Lokaler ML-Worker wurde mit Code {returncode} beendet.", f"The local ML worker exited with code {returncode}.", f"El proceso local de ML terminó con el código {returncode}.", f"Le processus ML local s’est terminé avec le code {returncode}."))
-    # RF-DETR/PyTorch can print their own notices to stdout while loading the
-    # model, ahead of the worker's final JSON print - only that last non-empty
-    # line is the result (same rule as decodeLastJSONLine in the Mac app).
-    last_line = next((line for line in reversed(stdout.splitlines()) if line.strip()), "")
-    return json.loads(last_line)
 
 
 def label_import_message(summary: dict, candidates: bool) -> str:
@@ -2830,43 +2658,6 @@ def export_message(summary: dict) -> str:
     )
 
 
-def cancelled_message(action: str) -> str:
-    if action == "hub-share":
-        return localized(
-            "Hochladen abgebrochen. Release und Branch wurden aus deinem Fork entfernt.",
-            "Upload cancelled. The release and the branch were removed from your fork.",
-            "Subida cancelada. La versión y la rama se eliminaron de tu fork.",
-            "Téléversement annulé. La version et la branche ont été retirées de votre fork.",
-        )
-    if action == "train-batch":
-        return localized(
-            "Batch-Training abgebrochen. Fertige Modelle und ihre Ergebnisse bleiben erhalten.",
-            "Batch training cancelled. Finished models and their results are kept.",
-            "Entrenamiento por lotes cancelado. Los modelos terminados y sus resultados se conservan.",
-            "Entraînement par lots annulé. Les modèles terminés et leurs résultats sont conservés.",
-        )
-    if action == "train":
-        return localized(
-            "Training abgebrochen. Der zuletzt gespeicherte Checkpoint bleibt erhalten; „Lokal trainieren“ setzt dort fort.",
-            "Training cancelled. The last saved checkpoint is kept; “Train locally” continues from there.",
-            "Entrenamiento cancelado. Se conserva el último checkpoint guardado; «Entrenar localmente» continúa desde ahí.",
-            "Entraînement annulé. Le dernier checkpoint enregistré est conservé ; « Entraîner localement » reprend à partir de là.",
-        )
-    if action == "setup":
-        return localized(
-            "Einrichtung abgebrochen. „ML einrichten“ erneut starten, um sie abzuschließen.",
-            "Setup cancelled. Start “Set up ML” again to complete it.",
-            "Configuración cancelada. Vuelve a iniciar «Configurar ML» para completarla.",
-            "Configuration annulée. Relancez « Configurer le ML » pour la terminer.",
-        )
-    return localized(
-        "Abgebrochen. Das Projekt ist unverändert; halbfertige Dateien wurden entfernt.",
-        "Cancelled. The project is unchanged; half-written files were removed.",
-        "Cancelado. El proyecto no ha cambiado; se eliminaron los archivos a medio escribir.",
-        "Annulé. Le projet est inchangé ; les fichiers incomplets ont été supprimés.",
-    )
-
-
 CPU_TORCH_INDEX_URL = "https://download.pytorch.org/whl/cpu"
 
 
@@ -3047,342 +2838,6 @@ def ensure_torch_importable(venv_python: Path) -> None:
         "PyTorch (CPU) está configurado. El entrenamiento funciona, pero más lento que con una GPU operativa.",
         "PyTorch (CPU) est configuré. L’entraînement fonctionne, mais plus lentement qu’avec un GPU opérationnel.",
     ))
-
-
-def install_directml_runtime(venv_python: Path) -> None:
-    """Swap onnxruntime for onnxruntime-directml (same module name, so only one may be installed).
-
-    --force-reinstall: after an earlier setup both packages can share the files, and uninstalling
-    one removes them for the other. Failure is not fatal - detection then simply stays on the CPU."""
-    STATE.update(message=localized(
-        "Richte ONNX Runtime mit DirectML ein (AMD- oder Intel-Grafikkarte) …",
-        "Setting up ONNX Runtime with DirectML (AMD or Intel graphics) …",
-        "Configurando ONNX Runtime con DirectML (gráfica AMD o Intel) …",
-        "Configuration d’ONNX Runtime avec DirectML (carte graphique AMD ou Intel) …",
-    ))
-    try:
-        run_logged([str(venv_python), "-m", "pip", "uninstall", "-y", "onnxruntime"])
-        run_logged([str(venv_python), "-m", "pip", "install", "--force-reinstall", "--no-deps", "onnxruntime-directml"])
-    except RuntimeError as error:
-        STATE.append_log(localized(
-            f"DirectML ließ sich nicht einrichten, die Erkennung läuft auf der CPU: {error}",
-            f"DirectML could not be set up, detection runs on the CPU: {error}",
-            f"No se pudo configurar DirectML, la detección se ejecuta en la CPU: {error}",
-            f"DirectML n’a pas pu être configuré, la détection s’exécute sur le CPU : {error}",
-        ))
-        run_logged([str(venv_python), "-m", "pip", "install", "--force-reinstall", "--no-deps", "onnxruntime"])
-
-
-# --- AMD / Intel graphics on Windows: test and report (the choice itself: graphics_card.py) -----
-
-ONNXRUNTIME_DISTRIBUTIONS = ("onnxruntime", "onnxruntime-directml", "onnxruntime-gpu")
-
-
-# --- AMD training with ROCm on Windows: setup (see amd_training.py and graphics_card.py) --------
-
-
-def ensure_yolo_rocm(python: Path) -> bool:
-    """YOLO in the AMD environment as well. False (and YOLO stays on the CPU) when that fails."""
-    def check(code: str) -> bool:
-        try:
-            return subprocess.run([str(python), "-c", code], capture_output=True, timeout=300, env={**os.environ, **ROCM_TRAINING_ENV}).returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            return False
-
-    if check(amd_training.YOLO_CHECK):
-        return True
-    STATE.update(message=localized(
-        "Installiere YOLO auch für das Training auf der AMD-Karte …", "Installing YOLO for training on the AMD card as well …",
-        "Instalando YOLO también para entrenar en la tarjeta AMD …", "Installation de YOLO aussi pour l’entraînement sur la carte AMD …",
-    ))
-    folder = rocm_folder()
-    try:
-        if folder is None:
-            raise RuntimeError("no AMD training folder")
-        constraints = folder / "constraints.txt"
-        constraints.write_text(amd_training.CONSTRAINTS, encoding="utf-8")
-        has_cv2 = check("import cv2")
-        for command in amd_training.yolo_install_steps(python, yolo_training.ULTRALYTICS_VERSION, constraints, has_cv2):
-            run_logged(command)
-    except Exception as error:  # noqa: BLE001 - the batch still runs, with YOLO on the CPU
-        STATE.append_log(str(error))
-    if check(amd_training.YOLO_CHECK):
-        return True
-    STATE.append_log(localized(
-        "YOLO ließ sich für die AMD-Karte nicht einrichten. YOLO trainiert deshalb auf der CPU, RF-DETR weiter auf der Karte.",
-        "YOLO could not be set up for the AMD card, so YOLO trains on the CPU; RF-DETR still trains on the card.",
-        "No se pudo configurar YOLO para la tarjeta AMD, así que YOLO se entrena en la CPU; RF-DETR sigue en la tarjeta.",
-        "YOLO n’a pas pu être configuré pour la carte AMD : YOLO s’entraîne donc sur le CPU, RF-DETR toujours sur la carte.",
-    ))
-    return False
-
-
-def rocm_setup_action(payload: dict) -> None:
-    """Python 3.12 venv with AMD's ROCm PyTorch and RF-DETR, then a check on the card."""
-    STATE.update(operation="rocm-setup", busy=True, error=None, log=[], progress=0.0, message=localized(
-        "Richte AMD-Training ein …", "Setting up AMD training …", "Configurando el entrenamiento AMD …", "Configuration de l’entraînement AMD …"))
-    try:
-        folder = rocm_folder()
-        if folder is None or rocm_status() is None:
-            raise RuntimeError(localized(
-                "Auf diesem Rechner wurde keine AMD-Karte gefunden, die mit ROCm trainieren kann (Radeon RX 7000/9000, Windows).",
-                "No AMD card that can train with ROCm was found on this computer (Radeon RX 7000/9000, Windows).",
-                "No se encontró en este equipo ninguna tarjeta AMD que pueda entrenar con ROCm (Radeon RX 7000/9000, Windows).",
-                "Aucune carte AMD capable d’entraîner avec ROCm n’a été trouvée sur cet ordinateur (Radeon RX 7000/9000, Windows).",
-            ))
-        main_python = venv_python_path(ml_venv(STATE.project_root))
-        if not main_python.is_file():
-            raise RuntimeError(localized("Zuerst „ML einrichten“ anklicken.", "Click “Set up ML” first.", "Primero pulsa «Configurar ML».", "Cliquez d’abord sur « Configurer le ML »."))
-        python = amd_training.find_python312()
-        if not python:
-            raise RuntimeError(localized(
-                "AMD-Training braucht Python 3.12 (AMD liefert PyTorch für Windows nur dafür). Bitte von python.org „Python 3.12“ (Windows 64-bit) installieren, „py launcher“ angehakt lassen, dann erneut einrichten. Andere Python-Versionen bleiben unverändert.",
-                "AMD training needs Python 3.12 (AMD ships PyTorch for Windows for that version only). Please install “Python 3.12” (Windows 64-bit) from python.org, keep “py launcher” ticked, then set up again. Other Python versions stay as they are.",
-                "El entrenamiento AMD necesita Python 3.12 (AMD solo ofrece PyTorch para Windows en esa versión). Instala «Python 3.12» (Windows 64 bits) desde python.org, deja marcado «py launcher» y vuelve a configurar. Las demás versiones de Python no cambian.",
-                "L’entraînement AMD nécessite Python 3.12 (AMD ne fournit PyTorch pour Windows que pour cette version). Installez « Python 3.12 » (Windows 64 bits) depuis python.org, laissez « py launcher » coché, puis relancez la configuration. Les autres versions de Python restent inchangées.",
-            ))
-        rfdetr_version = subprocess.run(
-            [str(main_python), "-c", "import importlib.metadata as m; print(m.version('rfdetr'))"],
-            capture_output=True, text=True, timeout=60, check=False,
-        ).stdout.strip()
-        if not amd_training.venv_python(folder).is_file():
-            folder.mkdir(parents=True, exist_ok=True)
-            run_logged([python, "-m", "venv", str(folder / "venv")])
-        constraints = folder / "constraints.txt"
-        constraints.write_text(amd_training.CONSTRAINTS, encoding="utf-8")
-        steps = amd_training.install_steps(amd_training.venv_python(folder), rfdetr_version, constraints)
-        for number, (name, command) in enumerate(steps):
-            STATE.update(progress=number / (len(steps) + 1), message=localized(
-                f"AMD-Training: installiere {name} (insgesamt etwa 4 GB) …", f"AMD training: installing {name} (about 4 GB in total) …",
-                f"Entrenamiento AMD: instalando {name} (unos 4 GB en total) …", f"Entraînement AMD : installation de {name} (environ 4 Go au total) …",
-            ))
-            run_logged(command)
-        STATE.update(progress=len(steps) / (len(steps) + 1), message=localized(
-            "AMD-Training: prüfe die Karte …", "AMD training: checking the card …", "Entrenamiento AMD: comprobando la tarjeta …", "Entraînement AMD : vérification de la carte …"))
-        check = subprocess.run([str(amd_training.venv_python(folder)), "-c", amd_training.VERIFY_SCRIPT], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=600, check=False, env={**os.environ, **ROCM_TRAINING_ENV, "PYTHONIOENCODING": "utf-8"})
-        try:
-            result = json.loads(check.stdout.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            result = {"available": False, "error": (check.stderr or check.stdout)[-1500:]}
-        state = {"verified": result, "enabled": True, "rfdetr": rfdetr_version or amd_training.FALLBACK_RFDETR,
-                 "installedAt": datetime.now(timezone.utc).isoformat()}
-        amd_training.write_state(folder, state)
-        STATE.append_log(json.dumps(result, ensure_ascii=False))
-        if not amd_training.verified(result):
-            raise RuntimeError(localized(
-                "AMD-Training ist installiert, aber die Karte hat die Prüfung nicht bestanden. Training läuft weiter auf der CPU. Details stehen im Protokoll.",
-                "AMD training is installed, but the card failed the check. Training stays on the CPU. Details are in the log.",
-                "El entrenamiento AMD está instalado, pero la tarjeta no superó la comprobación. El entrenamiento sigue en la CPU. Los detalles están en el registro.",
-                "L’entraînement AMD est installé, mais la carte n’a pas réussi la vérification. L’entraînement reste sur le CPU. Les détails sont dans le journal.",
-            ))
-        _ACCELERATOR_CACHE.clear()
-        device = result.get("device") or ""
-        STATE.update(operation="ready", busy=False, progress=1.0, message=localized(
-            f"AMD-Training eingerichtet: „Lokal trainieren“ nutzt jetzt {device}.", f"AMD training is set up: “Train locally” now uses {device}.",
-            f"Entrenamiento AMD configurado: «Entrenar localmente» usa ahora {device}.", f"Entraînement AMD configuré : « Entraîner localement » utilise maintenant {device}.",
-        ))
-    except OperationCancelled:
-        message = cancelled_message("rocm-setup")
-        STATE.append_log(message)
-        STATE.update(operation="cancelled", busy=False, progress=0.0, error=None, message=message)
-    except Exception as error:  # noqa: BLE001
-        STATE.append_log(str(error))
-        STATE.update(operation="error", busy=False, error=str(error), message=localized(
-            "AMD-Training konnte nicht eingerichtet werden.", "AMD training could not be set up.",
-            "No se pudo configurar el entrenamiento AMD.", "L’entraînement AMD n’a pas pu être configuré."))
-
-
-def gpu_status() -> dict:
-    problem = STATE.gpu_problem
-    return {
-        "offer": amd_offer(),
-        "problem": {key: problem[key] for key in ("id", "reason", "operation", "at")} if problem else None,
-        "diagnosis": STATE.gpu_diagnosis,
-    }
-
-
-GPU_JOB_KINDS = {"gpu-test", "gpu-diagnose"}
-
-
-def record_job_failure(kind: str, error: str | None) -> None:
-    """A job crashed outright (for example "exited with code 1") while the user had chosen to try
-    the AMD/Intel graphics card. A hard crash never reaches the RECO_GPU_FALLBACK signal, so the
-    diagnosis report is started from here instead."""
-    if kind in GPU_JOB_KINDS or STATE.gpu_diagnosing or amd_choice() != "yes":
-        return
-    if kind in {"train", "train-batch", "rocm-setup"} and (rocm_status() or {}).get("enabled"):
-        return  # ROCm training, not DirectML: the DirectML report would test the wrong thing
-    if LAST_USER_ERROR["message"] and error and LAST_USER_ERROR["message"] in error:
-        return  # a message for the user (for example "no flagged images"), not a crash
-    record_gpu_problem(json.dumps({"reason": error or kind, "traceback": ""}), crashed=kind)
-
-
-def record_gpu_problem(raw: str, crashed: str | None = None) -> None:
-    """ml_worker fell back from the graphics card to the CPU. The first time per session (after a
-    "yes"), a diagnosis report is queued right behind the running job."""
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        data = {"reason": raw}
-    if STATE.gpu_diagnosing:
-        return  # the diagnosis reports its own failures
-    with STATE.lock:
-        problem = {
-            "id": uuid.uuid4().hex[:12], "reason": str(data.get("reason") or "")[:500], "traceback": str(data.get("traceback") or ""),
-            "operation": crashed or STATE.operation, "at": time.time(), "log": list(STATE.log[-150:]),
-        }
-        STATE.gpu_problem = problem
-        start = amd_choice() == "yes" and not STATE.gpu_auto_diagnosed
-        if start:
-            STATE.gpu_auto_diagnosed = True
-    if crashed:
-        STATE.append_log(localized(
-            "Der Job ist mit eingeschalteter Grafikkarte abgebrochen; ein Diagnosebericht wird erstellt.",
-            "The job failed with the graphics card switched on; a diagnosis report is being created.",
-            "La tarea falló con la gráfica activada; se está creando un informe de diagnóstico.",
-            "La tâche a échoué avec la carte graphique activée ; un rapport de diagnostic est en cours.",
-        ) if start else "")
-    else:
-        STATE.append_log(localized(
-            f"Grafikkarte ausgefallen, weiter auf der CPU: {problem['reason']}",
-            f"Graphics card failed, continuing on the CPU: {problem['reason']}",
-            f"La gráfica falló, se continúa en la CPU: {problem['reason']}",
-            f"La carte graphique a échoué, poursuite sur le CPU : {problem['reason']}",
-        ))
-    if start:
-        JOBS.submit("gpu-diagnose", gpu_diagnose_action, {"trigger": "problem"}, cancellable=True)
-
-
-def onnxruntime_distributions(venv_python: Path) -> list[str] | None:
-    probe = (
-        "import importlib.metadata as m, json\n"
-        "found = []\n"
-        f"for name in {list(ONNXRUNTIME_DISTRIBUTIONS)!r}:\n"
-        "    try:\n"
-        "        m.version(name); found.append(name)\n"
-        "    except m.PackageNotFoundError:\n"
-        "        pass\n"
-        "print(json.dumps(found))"
-    )
-    try:
-        result = subprocess.run([str(venv_python), "-c", probe], capture_output=True, text=True, timeout=30, check=False)
-        return json.loads(result.stdout.strip().splitlines()[-1]) if result.returncode == 0 and result.stdout.strip() else None
-    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
-        return None
-
-
-def diagnostics_dir() -> Path:
-    import tempfile
-    base = vlm.app_data_dir()
-    if base is None:
-        base = (STATE.project_root / ".runtime") if STATE.project_root is not None else Path(tempfile.gettempdir()) / "reco-trainer"
-    folder = base / "diagnostics"
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
-
-
-def run_gpu_diagnosis(trigger: str, extra: dict | None = None) -> dict:
-    """Runs ml_worker gpu-diagnose (in the ML environment when there is one, so ONNX Runtime and
-    RF-DETR can be tested) and keeps the summary for the status. A crash of the diagnosis itself
-    (a graphics driver can take the process down) still produces a report from the log."""
-    root = STATE.project_root
-    venv_python = venv_python_path(ml_venv(root))
-    executable = venv_python if venv_python.is_file() else system_python()
-    folder = diagnostics_dir()
-    with STATE.lock:
-        problem = dict(STATE.gpu_problem) if STATE.gpu_problem else None
-        log = list(STATE.log[-150:])
-    context = {
-        "trigger": trigger, "log": log, "choice": amd_choice(), "offer": amd_offer(),
-        "accelerator": hardware_summary().get("accelerator"), "mlEnvironment": str(venv_python), "mlEnvironmentExists": venv_python.is_file(),
-        **(extra or {}),
-    }
-    if problem:
-        context["problem"] = {key: problem.get(key) for key in ("reason", "operation", "at", "traceback")}
-        context["problemLog"] = problem.get("log") or []
-    context_file = folder / f"context-{uuid.uuid4().hex[:8]}.json"
-    context_file.write_text(json.dumps(context, ensure_ascii=False, default=str), encoding="utf-8")
-    STATE.update(message=localized("Prüfe die Grafikkarte …", "Checking the graphics card …", "Comprobando la gráfica …", "Vérification de la carte graphique …"))
-    command = [str(executable), str(find_ml_worker()), "gpu-diagnose", "--out", str(folder), "--context", str(context_file), "--app-version", app_version(), "--language", STATE.language]
-    if root is not None:
-        command += ["--project", str(root)]
-    STATE.gpu_diagnosing = True
-    try:
-        summary = run_logged(command)
-        if not summary:
-            raise RuntimeError("the diagnosis returned no result")
-    except OperationCancelled:
-        raise
-    except Exception as error:  # noqa: BLE001 - the report is most needed exactly when this fails
-        identifier = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-        path = folder / f"gpu-diagnosis-{identifier}.txt"
-        with STATE.lock:
-            lines = list(STATE.log[-250:])
-        path.write_text("\n".join([
-            "Reco Trainer - GPU diagnosis (AMD/Intel: DirectML + Vulkan)",
-            f"The diagnosis process itself failed: {error}",
-            "The last 'GPU diagnosis: ...' line below names the check that was running.", "",
-            "== Context ==", json.dumps({key: value for key, value in context.items() if key not in {"log", "problemLog"}}, indent=2, ensure_ascii=False, default=str), "",
-            "== Diagnosis log ==", *lines, "", "== Log before the diagnosis ==", *[str(line) for line in context.get("problemLog") or log],
-        ]) + "\n", encoding="utf-8")
-        summary = {"id": identifier, "ok": False, "reportPath": str(path), "trigger": trigger, "steps": [
-            {"key": "process", "title": "Diagnosis process", "status": "failed", "summary": "", "error": str(error)},
-        ]}
-    finally:
-        STATE.gpu_diagnosing = False
-        context_file.unlink(missing_ok=True)
-    STATE.update(gpu_diagnosis=summary)
-    return summary
-
-
-def gpu_test_action(payload: dict) -> None:
-    """After "yes, try the AMD card": set up ML if needed (installs onnxruntime-directml), make sure
-    exactly onnxruntime-directml is installed, then run the diagnosis. Its result opens the report
-    popup in the app."""
-    STATE.update(operation="gpu-test", busy=True, error=None, log=[], progress=0.0, message=localized(
-        "Teste die Grafikkarte …", "Testing the graphics card …", "Probando la gráfica …", "Test de la carte graphique …"))
-    try:
-        root = STATE.project_root
-        venv_python = venv_python_path(ml_venv(root))
-        if root is not None and (root / "project.json").is_file() and not venv_python.is_file():
-            ml_action("setup", payload)  # wants_directml() is true now that the answer is "yes"
-            venv_python = venv_python_path(ml_venv(root))
-            STATE.update(operation="gpu-test", busy=True, error=None)
-        elif venv_python.is_file() and os.name == "nt" and onnxruntime_distributions(venv_python) != ["onnxruntime-directml"]:
-            install_directml_runtime(venv_python)
-        setup_log = list(STATE.log[-250:])
-        summary = run_gpu_diagnosis(str(payload.get("trigger") or "test"), {"setupLog": setup_log})
-    except OperationCancelled:
-        raise
-    except Exception as error:  # noqa: BLE001
-        STATE.append_log(str(error))
-        summary = run_gpu_diagnosis("test", {"setupLog": list(STATE.log[-250:]), "setupError": str(error)})
-    _ACCELERATOR_CACHE.clear()
-    _TIER_CACHE.clear()
-    STATE.update(operation="ready", busy=False, progress=1.0, message=localized(
-        "Grafikkarte getestet: funktioniert." if summary.get("ok") else "Grafikkarte getestet: Probleme gefunden, Bericht ist bereit.",
-        "Graphics card tested: it works." if summary.get("ok") else "Graphics card tested: problems found, the report is ready.",
-        "Gráfica probada: funciona." if summary.get("ok") else "Gráfica probada: se encontraron problemas, el informe está listo.",
-        "Carte graphique testée : elle fonctionne." if summary.get("ok") else "Carte graphique testée : problèmes détectés, le rapport est prêt.",
-    ))
-
-
-def gpu_diagnose_action(payload: dict) -> None:
-    STATE.update(operation="gpu-diagnose", busy=True, error=None, progress=0.0)
-    run_gpu_diagnosis(str(payload.get("trigger") or "manual"))
-    STATE.update(operation="ready", busy=False, progress=1.0, message=localized(
-        "Diagnosebericht der Grafikkarte ist bereit.", "The graphics card report is ready.",
-        "El informe de la gráfica está listo.", "Le rapport de la carte graphique est prêt."))
-
-
-def gpu_report_text() -> dict:
-    """The text of the last report - only that file, never a path from the request."""
-    summary = STATE.gpu_diagnosis or {}
-    path = Path(str(summary.get("reportPath") or ""))
-    if not summary or path.parent.resolve() != diagnostics_dir().resolve() or not path.is_file():
-        raise RuntimeError(localized("Kein Diagnosebericht vorhanden.", "No diagnosis report available.", "No hay ningún informe de diagnóstico.", "Aucun rapport de diagnostic disponible."))
-    return {"id": summary.get("id"), "path": str(path), "text": path.read_text(encoding="utf-8", errors="replace")}
 
 
 def pin_new_images_as_test(root: Path, percent: object) -> int:
@@ -4136,6 +3591,9 @@ def adopt_candidate_frames(payload: dict) -> None:
         f"{count} Bilder mit Boxen wurden in den Trainingssatz übernommen.", f"{count} images with boxes were added to the training set.",
         f"{count} imágenes con cuadros se añadieron al conjunto de entrenamiento.", f"{count} images avec boîtes ont été ajoutées au jeu d’entraînement.",
     ))
+
+
+connect_gpu_jobs(JOBS.submit, lambda payload: ml_action("setup", payload))
 
 
 class Handler(BaseHTTPRequestHandler):

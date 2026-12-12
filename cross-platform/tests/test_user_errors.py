@@ -8,8 +8,10 @@ from unittest import mock
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 
-import local_worker
+import gpu_jobs
 import ml_worker
+import worker_run
+from worker_state import LocalState
 
 
 class UserErrorTests(unittest.TestCase):
@@ -36,16 +38,16 @@ class UserErrorTests(unittest.TestCase):
 
     def test_runner_raises_the_message_and_skips_the_gpu_diagnosis(self):
         process = mock.Mock(stdout=io.StringIO("loading\nRECO_USER_ERROR No flagged images.\n"), wait=lambda: 3)
-        with mock.patch.object(local_worker, "popen_tracked", return_value=process), mock.patch.object(local_worker, "untrack"), \
-                mock.patch.object(local_worker, "STATE", local_worker.LocalState()):
-            with self.assertRaises(local_worker.WorkerUserError) as caught:
-                local_worker.run_logged(["python", "ml_worker.py"])
+        with mock.patch.object(worker_run, "popen_tracked", return_value=process), mock.patch.object(worker_run, "untrack"), \
+                mock.patch.object(worker_run, "STATE", LocalState()):
+            with self.assertRaises(worker_run.WorkerUserError) as caught:
+                worker_run.run_logged(["python", "ml_worker.py"])
             self.assertEqual(str(caught.exception), "No flagged images.")
-            with mock.patch.object(local_worker, "amd_choice", return_value="yes"), \
-                    mock.patch.object(local_worker, "record_gpu_problem") as problem:
-                local_worker.record_job_failure("consistency-suggest", "No flagged images.")
+            with mock.patch.object(gpu_jobs, "amd_choice", return_value="yes"), \
+                    mock.patch.object(gpu_jobs, "record_gpu_problem") as problem:
+                gpu_jobs.record_job_failure("consistency-suggest", "No flagged images.")
                 problem.assert_not_called()
-                local_worker.record_job_failure("consistency-suggest", "The local ML worker exited with code 1.")
+                gpu_jobs.record_job_failure("consistency-suggest", "The local ML worker exited with code 1.")
                 problem.assert_called_once()
 
 
