@@ -33,8 +33,9 @@
 ## Refactoring plan (clean up the two big files)
 1. Step 0 (done): `worker_base.py` holds what works without `STATE` (files, cancel, child processes, Python
    environments). It must never import `local_worker`.
-   Next: `STATE`, `localized`, `run_logged`, `find_ml_worker`, `system_python` all depend on `STATE`, so
-   `LocalState` has to move before the sections below can leave `local_worker.py`.
+   Also done: `worker_state.py` holds `STATE`, `localized` and the change notification; `status_snapshot()`
+   stays in `local_worker.py`. All test copies of the worker share one `STATE`, so tests must undo changes.
+   Next: `run_logged` (needs `gpu_environment` and `record_gpu_problem`, i.e. the AMD section), then the rest.
 2. Then move sections out one per commit: ML labeling (~450 lines), AMD/ROCm on Windows.
 3. In `ml_worker.py`: model registry, dataset export, consistency check.
 4. Last: split the long functions (`Handler`, `ml_action`, `train`).
