@@ -22,7 +22,9 @@ local_worker = importlib.util.module_from_spec(SPEC)
 # Never touch the real per-computer ML environment from a test.
 _os.environ.setdefault("RECO_ML_ENV", str(Path(_tempfile.mkdtemp(prefix="reco-ml-env-")) / "ml-env"))
 SPEC.loader.exec_module(local_worker)
-import worker_run  # noqa: E402 - found through the path local_worker was loaded from
+import torch_setup  # noqa: E402 - found through the path local_worker was loaded from
+import video_files  # noqa: E402
+import worker_run  # noqa: E402
 
 
 class GroundTruthTests(unittest.TestCase):
@@ -277,14 +279,14 @@ class OutdatedVenvTests(unittest.TestCase):
         local_worker.run_logged = lambda command: self.commands.append(command)
         local_worker.system_python = lambda: Path("/opt/homebrew/bin/python3.12")
         local_worker.detect_nvidia_gpu_name = lambda: None
-        self.original_torch_import_error = local_worker.torch_import_error
-        local_worker.torch_import_error = lambda path: None
+        self.original_torch_import_error = torch_setup.torch_import_error
+        torch_setup.torch_import_error = lambda path: None
 
     def tearDown(self):
         local_worker.run_logged = self.original_run_logged
         local_worker.python_version_of = self.original_version_of
         local_worker.system_python = self.original_system_python
-        local_worker.torch_import_error = self.original_torch_import_error
+        torch_setup.torch_import_error = self.original_torch_import_error
 
     def _project_with_venv(self, root: Path) -> Path:
         local_worker.atomic_json(root / "project.json", {"sport": "basketball", "frames": []})
@@ -323,33 +325,33 @@ class TorchFallbackTests(unittest.TestCase):
 
     def setUp(self):
         local_worker.STATE.update(log=[])
-        self.original_run_logged = local_worker.run_logged
-        self.original_error = local_worker.torch_import_error
+        self.original_run_logged = torch_setup.run_logged
+        self.original_error = torch_setup.torch_import_error
         self.commands: list[list[str]] = []
-        local_worker.run_logged = lambda command: self.commands.append(command)
+        torch_setup.run_logged = lambda command: self.commands.append(command)
 
     def tearDown(self):
-        local_worker.run_logged = self.original_run_logged
-        local_worker.torch_import_error = self.original_error
+        torch_setup.run_logged = self.original_run_logged
+        torch_setup.torch_import_error = self.original_error
 
     def test_working_torch_is_left_alone(self):
-        local_worker.torch_import_error = lambda path: None
-        local_worker.ensure_torch_importable(Path("/venv/python"))
+        torch_setup.torch_import_error = lambda path: None
+        torch_setup.ensure_torch_importable(Path("/venv/python"))
         self.assertEqual(self.commands, [])
 
     def test_unloadable_torch_is_replaced_by_the_cpu_build(self):
         results = iter(["OSError: [WinError 127] c10_cuda.dll", None])
-        local_worker.torch_import_error = lambda path: next(results)
-        with mock.patch.object(local_worker.sys, "platform", "win32"):
-            local_worker.ensure_torch_importable(Path("/venv/python"))
+        torch_setup.torch_import_error = lambda path: next(results)
+        with mock.patch.object(torch_setup.sys, "platform", "win32"):
+            torch_setup.ensure_torch_importable(Path("/venv/python"))
         self.assertIn("uninstall", self.commands[0])
-        self.assertIn(local_worker.CPU_TORCH_INDEX_URL, self.commands[1])
+        self.assertIn(torch_setup.CPU_TORCH_INDEX_URL, self.commands[1])
         self.assertEqual(len(self.commands), 2)
 
     def test_error_when_even_the_cpu_build_fails(self):
-        local_worker.torch_import_error = lambda path: "OSError: still broken"
+        torch_setup.torch_import_error = lambda path: "OSError: still broken"
         with self.assertRaises(RuntimeError) as raised:
-            local_worker.ensure_torch_importable(Path("/venv/python"))
+            torch_setup.ensure_torch_importable(Path("/venv/python"))
         self.assertIn("still broken", str(raised.exception))
         self.assertIn("Visual C++", str(raised.exception))
 
@@ -358,11 +360,11 @@ class TorchFallbackTests(unittest.TestCase):
             broken = Path(temporary) / "python"
             broken.write_text("#!/bin/sh\necho 'Traceback' >&2\necho 'OSError: [WinError 127] boom' >&2\nexit 1\n")
             broken.chmod(0o755)
-            self.assertEqual(local_worker.torch_import_error(broken), "OSError: [WinError 127] boom")
+            self.assertEqual(torch_setup.torch_import_error(broken), "OSError: [WinError 127] boom")
             working = Path(temporary) / "ok"
             working.write_text("#!/bin/sh\nexit 0\n")
             working.chmod(0o755)
-            self.assertIsNone(local_worker.torch_import_error(working))
+            self.assertIsNone(torch_setup.torch_import_error(working))
 
 
 class SharedMlEnvTests(unittest.TestCase):
@@ -567,7 +569,7 @@ class CancelExtractionTests(unittest.TestCase):
         timer.start()
         started = __import__("time").time()
         with self.assertRaises(local_worker.OperationCancelled):
-            local_worker.run_extraction_command([sys.executable, "-c", "import time; time.sleep(30)"])
+            video_files.run_extraction_command([sys.executable, "-c", "import time; time.sleep(30)"])
         self.assertLess(__import__("time").time() - started, 5)
 
     def test_cancel_during_preparation_keeps_the_previous_project(self):
@@ -885,14 +887,14 @@ class SimulationSlotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             out = Path(temporary)
             captured: list[list[str]] = []
-            original = local_worker.run_extraction_command
-            local_worker.run_extraction_command = lambda command, tick=None: (captured.append(command) or (0, ""))
+            original = video_files.run_extraction_command
+            video_files.run_extraction_command = lambda command, tick=None: (captured.append(command) or (0, ""))
             try:
                 local_worker.extract_frames_for_video(Path("v.mp4"), 1800.0, 1920, 1080, 720, out, "sim", "ffmpeg", None, "fail", section=(600.0, 60.0, 12.0))
                 local_worker.extract_frames_for_video(Path("v.mp4"), 1800.0, 1920, 1080, 720, out, "sim", None, Path("/x/ext"), "fail", section=(600.0, 60.0, 12.0))
                 local_worker.extract_frames_for_video(Path("v.mp4"), 100.0, 1920, 1080, 60, out, "frame", "ffmpeg", None, "fail")
             finally:
-                local_worker.run_extraction_command = original
+                video_files.run_extraction_command = original
             ffmpeg, apple, spread = captured
             self.assertLess(ffmpeg.index("-ss"), ffmpeg.index("-i"))
             self.assertEqual(ffmpeg[ffmpeg.index("-ss") + 1], "600.000")
@@ -1255,8 +1257,8 @@ class CudaSetupTests(unittest.TestCase):
         self.original_os_name = local_worker.os.name
         self.original_run_logged = local_worker.run_logged
         self.original_detect_gpu = local_worker.detect_nvidia_gpu_name
-        self.original_torch_import_error = local_worker.torch_import_error
-        local_worker.torch_import_error = lambda path: None
+        self.original_torch_import_error = torch_setup.torch_import_error
+        torch_setup.torch_import_error = lambda path: None
         self.commands: list[list[str]] = []
         local_worker.run_logged = lambda command: self.commands.append(command)
 
@@ -1264,7 +1266,7 @@ class CudaSetupTests(unittest.TestCase):
         local_worker.os.name = self.original_os_name
         local_worker.run_logged = self.original_run_logged
         local_worker.detect_nvidia_gpu_name = self.original_detect_gpu
-        local_worker.torch_import_error = self.original_torch_import_error
+        torch_setup.torch_import_error = self.original_torch_import_error
 
     def _prepare_project_with_existing_venv(self, root: Path, *, os_name: str) -> None:
         # os.name must be set before computing venv_python_path, which

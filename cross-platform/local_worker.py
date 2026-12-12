@@ -62,6 +62,27 @@ from graphics_card import (  # standard library only: which card, AMD choice, RO
     set_rocm_enabled,
     wants_directml,
 )
+from project_store import (  # standard library only: project.json, classes, model library
+    DEFAULT_FRAMES_PER_VIDEO,
+    load_project,
+    model_library_snapshot,
+    project_root_for,
+    SPORT_CATEGORIES,
+    start_empty_project,
+    tier_argument,
+    trained_classes,
+)
+from torch_setup import (  # standard library only: checks and repairs PyTorch
+    ensure_cuda_torch,
+    ensure_torch_importable,
+)
+from video_files import (  # standard library only: finding videos, extracting images
+    discover_videos,
+    extract_frames_for_video,
+    media_info,
+    native_frame_extractor,
+    VIDEO_EXTENSIONS,
+)
 from worker_base import (  # standard library only: files, processes, environments
     atomic_json,
     backup_project,
@@ -71,7 +92,6 @@ from worker_base import (  # standard library only: files, processes, environmen
     OperationCancelled,
     python_version_of,
     raise_if_cancelled,
-    run_extraction_command,
     shared_ml_env_dir,
     terminate_active_processes,
     utc_now,
@@ -106,28 +126,9 @@ STATIC_TYPES = {
 configured_origin = os.environ.get("RECO_ALLOWED_ORIGIN")
 if configured_origin and re.fullmatch(r"http://(?:localhost|127\.0\.0\.1):\d{2,5}", configured_origin):
     ALLOWED_ORIGINS.add(configured_origin)
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}  # same as ml_worker.IMPORT_IMAGE_SUFFIXES
-DEFAULT_FRAMES_PER_VIDEO = 60
 MIN_FRAMES_PER_VIDEO = 4
 MAX_FRAMES_PER_VIDEO = 5000
-SPORT_CATEGORIES = {
-    "football": ["ball", "player", "goalkeeper", "referee", "goal"],
-    "futsal": ["ball", "player", "goalkeeper", "referee", "goal"],
-    "basketball": ["ball", "player", "referee", "hoop"],
-    "handball": ["ball", "player", "goalkeeper", "referee", "goal"],
-    "hockey": ["puck", "player", "goalkeeper", "referee", "goal"],
-    "rugby": ["ball", "player", "referee", "goalpost"],
-    "lacrosse": ["ball", "player", "goalkeeper", "referee", "goal"],
-    "american_football": ["ball", "player", "referee", "goalpost"],
-}
-
-
-def tier_argument(payload: dict) -> str:
-    tier = str(payload.get("tier") or "auto")
-    return tier if tier in teachers.TIERS else "auto"
-
-
 def log_text() -> str:
     """The whole log of this session with what is needed to understand it, ready to paste into a
     message: the home folder (and with it the user name) and the project folder are replaced."""
@@ -375,116 +376,6 @@ class JobManager:
 JOBS = JobManager()
 # Finish in a moment; not worth a Cancel button.
 QUICK_ACTIONS = {"activate-model", "rename-model", "delete-model"}
-
-
-def project_root_for(folder: Path) -> Path:
-    root = folder / ".reco-training"
-    # Dot-prefixed folders are hidden on macOS and Linux. Keep the stable
-    # internal path, but expose the same project permanently under a visible
-    # name. Windows Explorer already shows dot-prefixed directories and often
-    # requires elevated privileges for symlinks, so it is intentionally skipped.
-    if os.name != "nt":
-        visible = folder / "Reco Training"
-        if not os.path.lexists(visible):
-            try:
-                visible.symlink_to(Path(".reco-training"), target_is_directory=True)
-            except OSError:
-                pass
-    return root
-
-
-def start_empty_project(folder: Path, root: Path, sport: str) -> None:
-    """A project without frames, as "Prepare working folder" creates it for a folder of images."""
-    if sport not in SPORT_CATEGORIES:
-        raise RuntimeError(localized("Unbekannte Sportart.", "Unknown sport.", "Deporte desconocido.", "Sport inconnu."))
-    now = utc_now()
-    for directory in ("frames", "dataset", "runs", "exports"):
-        (root / directory).mkdir(parents=True, exist_ok=True)
-    atomic_json(root / "project.json", {
-        "schemaVersion": 2, "name": folder.name, "sourceFolder": str(folder), "createdAt": now, "updatedAt": now,
-        "framesPerVideo": DEFAULT_FRAMES_PER_VIDEO, "frames": [], "sport": sport,
-    })
-    STATE.update(project=load_project(root))
-
-
-def load_project(root: Path) -> dict | None:
-    path = root / "project.json"
-    if not path.is_file():
-        return None
-    project = json.loads(path.read_text(encoding="utf-8"))
-    if field_geometry.needs_migration(project):
-        # 0.29: one field outline per video. The old single outline is copied to every video
-        # (and kept as fieldGeometryBeforePerVideo); a backup of project.json comes first.
-        backup_project(root, "feldgrenze-pro-video")
-        field_geometry.migrate(project)
-        atomic_json(path, project)
-    return project
-
-
-def trained_classes(root: Path | None, project: dict | None) -> set[str]:
-    """The classes of the active model (else of the last training); empty when none is known."""
-    if root is None:
-        return set()
-    snapshot = model_library_snapshot(root)
-    active = next((item for item in snapshot["packages"] if item.get("packageID") == snapshot.get("activePackageID")), None)
-    classes = set((active or {}).get("classes") or []) or set(((project or {}).get("lastTraining") or {}).get("classes") or [])
-    return {str(name) for name in classes}
-
-
-def model_library_snapshot(root: Path | None) -> dict:
-    if root is None:
-        return {"packages": [], "activePackageID": None}
-    packages = []
-    library = root / "models" / "library"
-    if library.is_dir():
-        for manifest_path in sorted(library.glob("*/manifest.json")):
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                packages.append({
-                    "packageID": manifest.get("packageID"),
-                    "displayName": manifest.get("displayName") or manifest.get("packageID"),
-                    "createdAt": manifest.get("createdAt"),
-                    "sport": manifest.get("sport"),
-                    "modelSize": manifest.get("modelSize"),
-                    "classes": manifest.get("classes", []),
-                    "description": manifest.get("description"),
-                    "source": manifest.get("source"),
-                    "statistics": manifest.get("statistics", {}),
-                    "validationMetrics": manifest.get("validationMetrics") or (manifest.get("trainingSummary") or {}).get("validationMetrics", {}),
-                    "testMetrics": manifest.get("testMetrics") or (manifest.get("trainingSummary") or {}).get("testMetrics", {}),
-                })
-            except (OSError, ValueError, TypeError, json.JSONDecodeError):
-                continue
-    active_id = None
-    active_path = root / "models" / "active.json"
-    if active_path.is_file():
-        try:
-            active_id = json.loads(active_path.read_text(encoding="utf-8")).get("packageID")
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            pass
-    def score_metrics(metrics: dict) -> float | None:
-        for key, value in metrics.items():
-            normalized = str(key).lower().replace("val/", "").replace("val_", "")
-            normalized = normalized.replace("test/", "").replace("test_", "")
-            if normalized in {"map_50_95", "map50_95", "ap/ball", "ap_ball"}:
-                try:
-                    return float(value)
-                except (TypeError, ValueError):
-                    return None
-        return None
-    def score(item: dict) -> float | None:
-        test_score = score_metrics(item.get("testMetrics") or {})
-        return test_score if test_score is not None else score_metrics(item.get("validationMetrics") or {})
-    scored = [(score(item), item.get("packageID")) for item in packages]
-    scored = [item for item in scored if item[0] is not None]
-    best_id = max(scored, default=(None, None), key=lambda item: item[0])[1]
-    for item in packages:
-        item["isActive"] = item.get("packageID") == active_id
-        item["isBest"] = item.get("packageID") == best_id
-        item["validationScore"] = score_metrics(item.get("validationMetrics") or {})
-        item["testScore"] = score_metrics(item.get("testMetrics") or {})
-    packages.sort(key=lambda item: (not item["isActive"], not item["isBest"], str(item.get("createdAt") or "")))
-    return {"packages": packages, "activePackageID": active_id, "bestPackageID": best_id}
 
 
 def benchmark_snapshot(root: Path | None) -> dict:
@@ -777,13 +668,6 @@ def select_video_file() -> Path:
     return selected
 
 
-def discover_videos(folder: Path) -> list[Path]:
-    return sorted(
-        (path for path in folder.rglob("*") if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS and ".reco-training" not in path.parts),
-        key=lambda path: str(path).casefold(),
-    )
-
-
 def folder_has_images(folder: Path) -> bool:
     return any(
         path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
@@ -835,141 +719,12 @@ def working_folder_images_message(summary: dict) -> str:
     return " ".join(parts)
 
 
-def media_info(path: Path, apple_extractor: Path | None = None) -> tuple[float, int, int]:
-    ffprobe = shutil.which("ffprobe")
-    if not ffprobe:
-        if apple_extractor is None:
-            raise RuntimeError(localized("Video-Metadaten können lokal nicht gelesen werden.", "Video metadata could not be read locally.", "No se pudieron leer los metadatos del vídeo localmente.", "Les métadonnées vidéo n’ont pas pu être lues localement."))
-        result = subprocess.run([str(apple_extractor), "--probe", str(path)], capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise RuntimeError(localized(f"Video konnte nicht gelesen werden: {path.name}", f"Video could not be read: {path.name}", f"No se pudo leer el vídeo: {path.name}", f"La vidéo n’a pas pu être lue : {path.name}") + f"\n{result.stderr.strip()}")
-        payload = json.loads(result.stdout)
-        return float(payload["duration"]), int(payload["width"]), int(payload["height"])
-    command = [
-        ffprobe,
-        "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries", "stream=width,height:format=duration",
-        "-of", "json",
-        str(path),
-    ]
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        raise RuntimeError(localized(f"Video konnte nicht gelesen werden: {path.name}", f"Video could not be read: {path.name}", f"No se pudo leer el vídeo: {path.name}", f"La vidéo n’a pas pu être lue : {path.name}") + f"\n{result.stderr.strip()}")
-    payload = json.loads(result.stdout)
-    streams = payload.get("streams") or []
-    duration = float((payload.get("format") or {}).get("duration") or 0)
-    if not streams or duration <= 0:
-        raise RuntimeError(localized(f"Video enthält keine lesbare Bildspur: {path.name}", f"Video has no readable video track: {path.name}", f"El vídeo no tiene una pista de vídeo legible: {path.name}", f"La vidéo ne contient aucune piste vidéo lisible : {path.name}"))
-    return duration, int(streams[0].get("width") or 0), int(streams[0].get("height") or 0)
-
-
-def native_frame_extractor(root: Path) -> Path:
-    # The Mac app ships this extractor precompiled (no Xcode tools needed on the user's Mac).
-    bundled = os.environ.get("RECO_FRAME_EXTRACTOR")
-    if bundled and Path(bundled).is_file() and os.access(bundled, os.X_OK):
-        return Path(bundled)
-    source = BASE_DIR / "frame_extractor.swift"
-    if sys.platform != "darwin" or not source.is_file():
-        raise RuntimeError(localized("FFmpeg wurde nicht gefunden.", "FFmpeg was not found.", "No se encontró FFmpeg.", "FFmpeg est introuvable."))
-    compiler = shutil.which("swiftc") or "/usr/bin/swiftc"
-    if not Path(compiler).exists():
-        raise RuntimeError(localized("Weder FFmpeg noch die Xcode Command Line Tools wurden gefunden.", "Neither FFmpeg nor the Xcode Command Line Tools were found.", "No se encontraron ni FFmpeg ni las Herramientas de línea de comandos de Xcode.", "Ni FFmpeg ni les outils en ligne de commande Xcode n’ont été trouvés."))
-    binary = root / ".runtime" / "bin" / "reco-frame-extractor"
-    binary.parent.mkdir(parents=True, exist_ok=True)
-    if not binary.is_file() or binary.stat().st_mtime < source.stat().st_mtime:
-        module_cache = root / ".runtime" / "swift-module-cache"
-        module_cache.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run([compiler, "-module-cache-path", str(module_cache), str(source), "-o", str(binary)], capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise RuntimeError(localized("Lokaler Apple-Frame-Extraktor konnte nicht erstellt werden.", "The local Apple frame extractor could not be built.", "No se pudo compilar el extractor de fotogramas local de Apple.", "L’extracteur d’images Apple local n’a pas pu être compilé.") + f"\n{result.stderr.strip()}")
-    return binary
-
-
 def frames_per_video(value: object) -> int:
     try:
         count = int(value)
     except (TypeError, ValueError):
         count = DEFAULT_FRAMES_PER_VIDEO
     return min(MAX_FRAMES_PER_VIDEO, max(MIN_FRAMES_PER_VIDEO, count))
-
-
-def extract_frames_for_video(
-    video: Path,
-    duration: float,
-    width: int,
-    height: int,
-    target_count: int,
-    output_dir: Path,
-    prefix: str,
-    ffmpeg: str | None,
-    apple_extractor: Path | None,
-    failure_message: str,
-    on_frames: Callable[[int], None] | None = None,
-    section: tuple[float, float, float] | None = None,
-) -> tuple[list[Path], float, int, int]:
-    """Extract up to target_count evenly spaced frames from one video.
-
-    With section=(start, length, rate) it instead takes target_count frames at a fixed rate
-    (frames per second) from start to start + length seconds, as the tracking simulation needs.
-
-    Shared by initial project preparation and active-learning dataset expansion,
-    which previously built the same ffmpeg/Apple-extractor command and the same
-    even-height output scaling twice with only cosmetic differences.
-
-    Returns the generated frame paths (sorted), the sampling rate actually used
-    (frames per second of source video, needed by callers to compute each
-    frame's timestamp), and the output width/height. Frames keep the video's
-    native resolution (no downscaling): small objects such as players in the far
-    corner of a full-field panorama need every pixel.
-    """
-    pattern = output_dir / f"{prefix}-%06d.jpg"
-    if section:
-        start, length, rate = section
-        end = start + length
-        command = (
-            [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}", "-i", str(video),
-             "-vf", f"fps={rate:.8f}",
-             "-frames:v", str(target_count), "-q:v", "2", str(pattern)]
-            if ffmpeg else
-            [str(apple_extractor), str(video), str(output_dir), prefix, str(target_count), f"{start:.3f}", f"{1 / rate:.6f}"]
-        )
-    else:
-        start, end = 0.0, duration
-        rate = max(target_count / duration, 1 / max(duration, 1.0))
-        command = (
-            [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video),
-             "-vf", f"fps={rate:.8f}",
-             "-frames:v", str(target_count), "-q:v", "2", str(pattern)]
-            if ffmpeg else
-            [str(apple_extractor), str(video), str(output_dir), prefix, str(target_count)]
-        )
-    # Frames more than two seconds apart: seek to each one instead of decoding the whole stretch
-    # through an fps filter. For a long 4K HEVC video that meant decoding every frame on the CPU to
-    # keep a few dozen of them. Dense sections (tracking simulation) still decode in one go.
-    seek_each = bool(ffmpeg) and 1 / rate >= 2.0
-    # Both extractors write the frames one by one, so counting them gives the progress.
-    tick = (lambda: on_frames(sum(1 for _ in output_dir.glob(f"{prefix}-*.jpg")))) if on_frames else None
-    if seek_each:
-        # Same timestamps as the fps filter gave: frame i (from 1) at start + (i - 1) / rate.
-        returncode, stderr = 0, ""
-        for index in range(target_count):
-            at = start + index / rate
-            if at >= min(end, duration):
-                break
-            frame_command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{at:.3f}", "-i", str(video),
-                             "-frames:v", "1", "-q:v", "2", str(output_dir / f"{prefix}-{index + 1:06d}.jpg")]
-            returncode, stderr = run_extraction_command(frame_command, tick)
-            if returncode != 0:
-                break
-            if tick:
-                tick()
-    else:
-        returncode, stderr = run_extraction_command(command, tick)
-    if returncode != 0:
-        raise RuntimeError(f"{failure_message}: {video.name}\n{stderr.strip()}")
-    generated = sorted(output_dir.glob(f"{prefix}-*.jpg"))
-    return generated, rate, max(1, width), max(1, height)
 
 
 def remove_extracted_frames(frames_dir: Path, prefixes: list[str]) -> None:
@@ -2656,188 +2411,6 @@ def export_message(summary: dict) -> str:
         f"Conjunto exportado: {summary.get('images')} imágenes, {summary.get('annotations')} cuadros." + (f" {held} imágenes quedaron retenidas para revisión." if held else ""),
         f"Jeu de données exporté : {summary.get('images')} images, {summary.get('annotations')} boîtes." + (f" {held} images ont été retenues pour vérification." if held else ""),
     )
-
-
-CPU_TORCH_INDEX_URL = "https://download.pytorch.org/whl/cpu"
-
-
-def torch_import_error(venv_python: Path) -> str | None:
-    """None when `import torch` works inside the ML environment, else the last line of the error.
-
-    A CUDA build of PyTorch can install cleanly and still fail to load (WinError 127 on
-    c10_cuda.dll: NVIDIA driver too old for the CUDA version, missing Visual C++ runtime,
-    a clashing DLL). Only importing it shows that.
-    """
-    try:
-        result = subprocess.run(
-            [str(venv_python), "-c", "import torch"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        return str(error)
-    if result.returncode == 0:
-        return None
-    lines = [line.strip() for line in (result.stderr or result.stdout or "").splitlines() if line.strip()]
-    return lines[-1] if lines else f"exit code {result.returncode}"
-
-
-# Run inside the ML environment: which PyTorch is installed, and does the NVIDIA card really compute with it?
-CUDA_CHECK_SCRIPT = """
-import json, torch
-info = {"version": torch.__version__, "cuda": torch.version.cuda, "available": torch.cuda.is_available(), "works": False}
-try:
-    import torchvision
-    info["vision"] = torchvision.__version__
-except Exception:
-    info["vision"] = None
-if info["available"]:
-    try:
-        info["works"] = float((torch.ones(2, device="cuda") * 2).sum().item()) == 4.0
-    except Exception as error:
-        info["error"] = str(error)[:300]
-print(json.dumps(info))
-"""
-# Current CUDA builds of PyTorch, tried in this order. cu121 stops at torch 2.5, so a newer RF-DETR
-# pulls a CPU build from PyPI over it, which is how an NVIDIA card ends up unused.
-# cu128 first: it is the only one for RTX 50 (Blackwell) cards; older cards fall back to cu126.
-CUDA_TORCH_INDEXES = ("cu128", "cu126")
-
-
-def torch_cuda_report(venv_python: Path) -> dict:
-    try:
-        check = subprocess.run([str(venv_python), "-c", CUDA_CHECK_SCRIPT], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False)
-        return json.loads(check.stdout.strip().splitlines()[-1])
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return {}
-
-
-def cuda_build_older_than_12_8(cuda_version: object) -> bool:
-    """True for a PyTorch CUDA build such as "12.1" or "11.8": too old for RTX 50 (Blackwell) cards."""
-    try:
-        major, minor = (int(part) for part in str(cuda_version).split(".")[:2])
-    except ValueError:
-        return False
-    return (major, minor) < (12, 8)
-
-
-def ensure_cuda_torch(venv_python: Path) -> None:
-    """After installing the ML packages on Windows with an NVIDIA card: if PyTorch is a CPU build
-    (the CUDA build got replaced while RF-DETR was installed), install the matching CUDA build of
-    the same version. Never fatal: without it, training simply stays on the CPU."""
-    report = torch_cuda_report(venv_python)
-    if not report or report.get("works"):
-        return
-    indexes = CUDA_TORCH_INDEXES
-    if report.get("cuda") and cuda_build_older_than_12_8(report.get("cuda")):
-        # A CUDA build older than 12.8 that the card cannot compute with: typically an RTX 50
-        # (Blackwell) card, which needs cu128. Try that build instead of giving up.
-        STATE.append_log(localized(
-            f"PyTorch hat CUDA {report.get('cuda')}, das diese NVIDIA-Karte nicht nutzen kann. Installiere die CUDA-12.8-Version …",
-            f"PyTorch has CUDA {report.get('cuda')}, which this NVIDIA card cannot use. Installing the CUDA 12.8 build …",
-            f"PyTorch tiene CUDA {report.get('cuda')}, que esta tarjeta NVIDIA no puede usar. Instalando la versión CUDA 12.8 …",
-            f"PyTorch a CUDA {report.get('cuda')}, que cette carte NVIDIA ne peut pas utiliser. Installation de la version CUDA 12.8 …",
-        ))
-        indexes = ("cu128",)
-    elif report.get("cuda") and "kernel image" in str(report.get("error") or "").lower():
-        # A cu128 build without kernels for this card: newer cu128 builds dropped older cards
-        # (GTX 10 series and earlier), which still run on cu126.
-        STATE.append_log(localized(
-            f"PyTorch mit CUDA {report.get('cuda')} unterstützt diese NVIDIA-Karte nicht. Installiere die CUDA-12.6-Version …",
-            f"PyTorch with CUDA {report.get('cuda')} does not support this NVIDIA card. Installing the CUDA 12.6 build …",
-            f"PyTorch con CUDA {report.get('cuda')} no es compatible con esta tarjeta NVIDIA. Instalando la versión CUDA 12.6 …",
-            f"PyTorch avec CUDA {report.get('cuda')} ne prend pas en charge cette carte NVIDIA. Installation de la version CUDA 12.6 …",
-        ))
-        indexes = ("cu126",)
-    elif report.get("cuda"):
-        # A current CUDA build is there but the card does not compute with it: reinstalling does not help.
-        STATE.append_log(localized(
-            f"PyTorch hat CUDA {report.get('cuda')}, nutzt die NVIDIA-Karte aber nicht ({report.get('error') or 'Treiber oder Karte nicht unterstützt'}). Das Training läuft auf der CPU.",
-            f"PyTorch has CUDA {report.get('cuda')} but does not use the NVIDIA card ({report.get('error') or 'driver or card not supported'}). Training runs on the CPU.",
-            f"PyTorch tiene CUDA {report.get('cuda')} pero no usa la tarjeta NVIDIA ({report.get('error') or 'controlador o tarjeta no compatibles'}). El entrenamiento se ejecuta en la CPU.",
-            f"PyTorch a CUDA {report.get('cuda')} mais n’utilise pas la carte NVIDIA ({report.get('error') or 'pilote ou carte non pris en charge'}). L’entraînement se fait sur le CPU.",
-        ))
-        return
-    base = str(report.get("version", "")).split("+")[0]
-    vision = str(report.get("vision") or "").split("+")[0]
-    if not base or not vision:
-        return
-    if not report.get("cuda"):
-        STATE.append_log(localized(
-            "PyTorch ist eine CPU-Version, obwohl eine NVIDIA-Karte da ist. Installiere die CUDA-Version …",
-            "PyTorch is a CPU build although an NVIDIA card is present. Installing the CUDA build …",
-            "PyTorch es una versión de CPU aunque hay una tarjeta NVIDIA. Instalando la versión CUDA …",
-            "PyTorch est une version CPU alors qu’une carte NVIDIA est présente. Installation de la version CUDA …",
-        ))
-    for index in indexes:
-        installed = False
-        # First the same version as the CPU build; the CUDA indexes lag behind PyPI by a release or
-        # two (torch 2.15 had no cu126/cu128 build yet), so then the newest build the index has.
-        for packages in ([f"torch=={base}", f"torchvision=={vision}"], ["torch", "torchvision"]):
-            try:
-                run_logged([str(venv_python), "-m", "pip", "install", "--force-reinstall", "--no-deps", *packages, "--index-url", f"https://download.pytorch.org/whl/{index}"])
-                installed = True
-                break
-            except RuntimeError as error:
-                STATE.append_log(f"CUDA {index}: {error}")
-        if not installed:
-            continue
-        after = torch_cuda_report(venv_python)
-        if after.get("works"):
-            used = str(after.get("version") or base).split("+")[0]
-            STATE.append_log(localized(f"Die NVIDIA-Karte wird jetzt genutzt (PyTorch {used}, {index}).", f"The NVIDIA card is used now (PyTorch {used}, {index}).", f"Ahora se usa la tarjeta NVIDIA (PyTorch {used}, {index}).", f"La carte NVIDIA est maintenant utilisée (PyTorch {used}, {index})."))
-            return
-    STATE.append_log(localized(
-        "Die CUDA-Version von PyTorch konnte nicht eingerichtet werden. Das Training läuft auf der CPU.",
-        "The CUDA build of PyTorch could not be set up. Training runs on the CPU.",
-        "No se pudo configurar la versión CUDA de PyTorch. El entrenamiento se ejecuta en la CPU.",
-        "La version CUDA de PyTorch n’a pas pu être configurée. L’entraînement se fait sur le CPU.",
-    ))
-
-
-def ensure_torch_importable(venv_python: Path) -> None:
-    """After installing the ML packages: make sure PyTorch actually loads, else switch to the CPU build.
-
-    The CPU build always works, just slower. If even that does not load, raise a clear error
-    instead of leaving an environment that only fails later, in the middle of training.
-    """
-    error = torch_import_error(venv_python)
-    if error is None:
-        return
-    STATE.append_log(localized(
-        f"PyTorch lässt sich nicht laden ({error}). Wechsle zur CPU-Version von PyTorch …",
-        f"PyTorch cannot be loaded ({error}). Switching to the CPU build of PyTorch …",
-        f"No se puede cargar PyTorch ({error}). Cambiando a la versión de CPU de PyTorch …",
-        f"PyTorch ne peut pas être chargé ({error}). Passage à la version CPU de PyTorch …",
-    ))
-    STATE.update(message=localized(
-        "PyTorch mit CUDA lässt sich nicht laden - richte die CPU-Version ein …",
-        "PyTorch with CUDA cannot be loaded - setting up the CPU build …",
-        "No se puede cargar PyTorch con CUDA - configurando la versión de CPU …",
-        "PyTorch avec CUDA ne peut pas être chargé - configuration de la version CPU …",
-    ))
-    run_logged([str(venv_python), "-m", "pip", "uninstall", "-y", "torch", "torchvision", "torchaudio"])
-    install = [str(venv_python), "-m", "pip", "install", "torch", "torchvision"]
-    if sys.platform != "darwin":
-        install += ["--index-url", CPU_TORCH_INDEX_URL]
-    run_logged(install)
-    error = torch_import_error(venv_python)
-    if error is not None:
-        raise RuntimeError(localized(
-            f"PyTorch lässt sich auch in der CPU-Version nicht laden: {error}\n"
-            "Unter Windows hilft meist das „Microsoft Visual C++ Redistributable (x64)“ von Microsoft und ein Neustart.",
-            f"PyTorch cannot be loaded even as the CPU build: {error}\n"
-            "On Windows, installing the \u201cMicrosoft Visual C++ Redistributable (x64)\u201d from Microsoft and restarting usually helps.",
-            f"PyTorch no se puede cargar ni siquiera en la versión de CPU: {error}\n"
-            "En Windows suele ayudar instalar el \u201cMicrosoft Visual C++ Redistributable (x64)\u201d y reiniciar.",
-            f"PyTorch ne peut pas être chargé même en version CPU : {error}\n"
-            "Sous Windows, l’installation de « Microsoft Visual C++ Redistributable (x64) » puis un redémarrage aident généralement.",
-        ))
-    STATE.append_log(localized(
-        "PyTorch (CPU) wurde eingerichtet. Das Training läuft damit, aber langsamer als mit einer funktionierenden GPU.",
-        "PyTorch (CPU) is set up. Training works, but more slowly than with a working GPU.",
-        "PyTorch (CPU) está configurado. El entrenamiento funciona, pero más lento que con una GPU operativa.",
-        "PyTorch (CPU) est configuré. L’entraînement fonctionne, mais plus lentement qu’avec un GPU opérationnel.",
-    ))
 
 
 def pin_new_images_as_test(root: Path, percent: object) -> int:

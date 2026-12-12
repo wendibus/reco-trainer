@@ -84,7 +84,7 @@ class LauncherContractTests(unittest.TestCase):
             for required in ("payload.json", "local_worker.py", "ml_worker.py", "ui/index.html"):
                 self.assertIn(required, names)
             # Modules and data the workers load at run time must travel with them.
-            for companion in ("worker_base.py", "worker_state.py", "graphics_card.py", "worker_run.py", "gpu_jobs.py", "label_vote.py", "amd_training.py", "dataset_split.py", "reco_export.py", "anonymize.py", "teachers.py", "augment_studio.py", "vlm.py", "gpu_diagnosis.py", "field_geometry.py", "field_detect.py", "sam3_labeler.py", "yolo_training.py", "model_registry.json"):
+            for companion in ("worker_base.py", "worker_state.py", "graphics_card.py", "worker_run.py", "gpu_jobs.py", "video_files.py", "project_store.py", "torch_setup.py", "label_vote.py", "amd_training.py", "dataset_split.py", "reco_export.py", "anonymize.py", "teachers.py", "augment_studio.py", "vlm.py", "gpu_diagnosis.py", "field_geometry.py", "field_detect.py", "sam3_labeler.py", "yolo_training.py", "model_registry.json"):
                 self.assertIn(companion, names)
             manifest = json.loads(archive.read("payload.json"))
             self.assertEqual(manifest, {"version": version, "minLauncher": "0.20.0"})
@@ -101,12 +101,13 @@ class PackagedModulesTests(unittest.TestCase):
 
     def test_imported_modules_are_in_every_package_list(self):
         import re
-        modules = set()
-        for worker in ("local_worker.py", "ml_worker.py"):
-            for name in re.findall(r"^\s*import (\w+)", (ROOT / worker).read_text(encoding="utf-8"), re.MULTILINE):
-                if (ROOT / f"{name}.py").is_file():
+        modules, open_files = set(), ["local_worker.py", "ml_worker.py"]
+        while open_files:  # also what the imported modules import
+            for name in re.findall(r"^\s*(?:import|from) (\w+)", (ROOT / open_files.pop()).read_text(encoding="utf-8"), re.MULTILINE):
+                if (ROOT / f"{name}.py").is_file() and f"{name}.py" not in modules:
                     modules.add(f"{name}.py")
-        self.assertIn("amd_training.py", modules)
+                    open_files.append(f"{name}.py")
+        self.assertLessEqual({"amd_training.py", "worker_base.py", "torch_setup.py"}, modules)
         payload = (ROOT / "scripts" / "build-payload.sh").read_text(encoding="utf-8")
         docker = (ROOT / "Dockerfile").read_text(encoding="utf-8")
         for module in sorted(modules):

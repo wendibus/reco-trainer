@@ -20,6 +20,8 @@ HERE = Path(__file__).resolve().parents[1]
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import sam3_labeler  # noqa: E402
+import torch_setup  # noqa: E402
+import video_files  # noqa: E402
 
 
 class FakeModel:
@@ -407,12 +409,12 @@ class LocalWorkerJobTests(unittest.TestCase):
         self.assertFalse(worker.vlm_needs_offload("qwen4-35b-a3b-vlm", vram_gb=48, apple=False))
         self.assertFalse(worker.vlm_needs_offload("qwen3.5-9b-vlm", vram_gb=16, apple=False))
         self.assertFalse(worker.vlm_needs_offload("qwen4-35b-a3b-vlm", vram_gb=16, apple=True))
-        self.assertTrue(worker.cuda_build_older_than_12_8("12.1"))
-        self.assertTrue(worker.cuda_build_older_than_12_8("11.8"))
-        self.assertFalse(worker.cuda_build_older_than_12_8("12.8"))
-        self.assertFalse(worker.cuda_build_older_than_12_8("13.0"))
-        self.assertFalse(worker.cuda_build_older_than_12_8(None))
-        self.assertEqual(worker.CUDA_TORCH_INDEXES[0], "cu128")
+        self.assertTrue(torch_setup.cuda_build_older_than_12_8("12.1"))
+        self.assertTrue(torch_setup.cuda_build_older_than_12_8("11.8"))
+        self.assertFalse(torch_setup.cuda_build_older_than_12_8("12.8"))
+        self.assertFalse(torch_setup.cuda_build_older_than_12_8("13.0"))
+        self.assertFalse(torch_setup.cuda_build_older_than_12_8(None))
+        self.assertEqual(torch_setup.CUDA_TORCH_INDEXES[0], "cu128")
 
     def test_sparse_frames_are_taken_by_seeking(self):
         worker = self.worker
@@ -421,8 +423,8 @@ class LocalWorkerJobTests(unittest.TestCase):
             video = base / "long.mp4"
             subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10", "-t", "20", "-pix_fmt", "yuv420p", str(video)], check=True)
             commands = []
-            real = worker.run_extraction_command
-            with mock.patch.object(worker, "run_extraction_command", side_effect=lambda command, tick=None: (commands.append(command), real(command, tick))[1]):
+            real = video_files.run_extraction_command
+            with mock.patch.object(video_files, "run_extraction_command", side_effect=lambda command, tick=None: (commands.append(command), real(command, tick))[1]):
                 generated, rate, _w, _h = worker.extract_frames_for_video(video, 20.0, 320, 180, 4, base, "seek", "ffmpeg", None, "failed")
             self.assertEqual(len(generated), 4)
             self.assertEqual(len(commands), 4)
