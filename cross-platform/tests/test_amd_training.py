@@ -9,6 +9,7 @@ ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 
 import amd_training
+import graphics_card
 import local_worker
 import ml_worker
 
@@ -81,6 +82,7 @@ class WorkerTests(unittest.TestCase):
             python.write_text("")
             with mock.patch.object(local_worker, "run_logged", side_effect=lambda command, env=None: calls.append((command, env))), \
                     mock.patch.object(local_worker, "rocm_status", return_value={"enabled": rocm_python is not None}), \
+                    mock.patch.object(graphics_card, "rocm_status", return_value={"enabled": rocm_python is not None}), \
                     mock.patch.object(local_worker, "remember_rocm_problem"), \
                     mock.patch.object(local_worker, "ensure_yolo"), \
                     mock.patch.object(local_worker, "ensure_yolo_rocm", return_value=yolo_on_card), \

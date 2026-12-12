@@ -42,7 +42,9 @@
    environments). It must never import `local_worker`.
    Also done: `worker_state.py` holds `STATE`, `localized` and the change notification; `status_snapshot()`
    stays in `local_worker.py`. All test copies of the worker share one `STATE`, so tests must undo changes.
-   Next: `run_logged` (needs `gpu_environment` and `record_gpu_problem`, i.e. the AMD section), then the rest.
+   Also done: `graphics_card.py` holds which card there is, the AMD/Intel choice and the ROCm state. Its functions
+   look each other up there, so tests patch them on `graphics_card` (and on `local_worker` too if that calls them).
+   Next: `run_logged` with the AMD setup, test and diagnosis jobs (`record_gpu_problem` needs `JOBS`), then the rest.
 2. Then move sections out one per commit: ML labeling (~450 lines), AMD/ROCm on Windows.
 3. In `ml_worker.py`: model registry, dataset export, consistency check.
 4. Last: split the long functions (`Handler`, `ml_action`, `train`).

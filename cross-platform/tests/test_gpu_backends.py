@@ -17,6 +17,8 @@ from unittest import mock
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 
+import graphics_card  # noqa: E402
+
 
 def load_module(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -172,17 +174,17 @@ class SetupTests(unittest.TestCase):
         cases = [("nt", "AMD64", None, True), ("nt", "AMD64", "NVIDIA GeForce RTX 4070", False),
                  ("nt", "ARM64", None, False), ("posix", "x86_64", None, False)]
         for os_name, machine, nvidia, expected in cases:
-            with mock.patch.object(local_worker.os, "name", os_name), \
-                    mock.patch.object(local_worker.platform, "machine", return_value=machine), \
-                    mock.patch.object(local_worker, "amd_choice", return_value="yes"):
-                self.assertEqual(local_worker.wants_directml(nvidia), expected, (os_name, machine, nvidia))
+            with mock.patch.object(graphics_card.os, "name", os_name), \
+                    mock.patch.object(graphics_card.platform, "machine", return_value=machine), \
+                    mock.patch.object(graphics_card, "amd_choice", return_value="yes"):
+                self.assertEqual(graphics_card.wants_directml(nvidia), expected, (os_name, machine, nvidia))
 
     def test_directml_only_after_yes(self):
         for choice, expected in (("yes", True), ("no", False), (None, False)):
-            with mock.patch.object(local_worker.os, "name", "nt"), \
-                    mock.patch.object(local_worker.platform, "machine", return_value="AMD64"), \
-                    mock.patch.object(local_worker, "amd_choice", return_value=choice):
-                self.assertEqual(local_worker.wants_directml(None), expected, choice)
+            with mock.patch.object(graphics_card.os, "name", "nt"), \
+                    mock.patch.object(graphics_card.platform, "machine", return_value="AMD64"), \
+                    mock.patch.object(graphics_card, "amd_choice", return_value=choice):
+                self.assertEqual(graphics_card.wants_directml(None), expected, choice)
 
     def test_directml_replaces_onnxruntime(self):
         commands: list[list[str]] = []
@@ -209,60 +211,60 @@ RADEON = {"name": "AMD Radeon RX 7800 XT", "vendor": "amd", "vramGB": 16.0}
 class AmdChoiceTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(_tempdir()))
-        self.enterContext(mock.patch.object(local_worker.vlm, "app_data_dir", return_value=self.folder))
-        self.enterContext(mock.patch.dict(local_worker._GPU_CHOICE, clear=True))
+        self.enterContext(mock.patch.object(graphics_card.vlm, "app_data_dir", return_value=self.folder))
+        self.enterContext(mock.patch.dict(graphics_card._GPU_CHOICE, clear=True))
         self.enterContext(mock.patch.dict(os.environ, {}, clear=False))
         for key in ("RECO_ONNX_INFERENCE", "RECO_VLM_RUNTIME", "RECO_SIMULATE_AMD"):
             os.environ.pop(key, None)
 
     def windows_with(self, card, nvidia=None):
-        self.enterContext(mock.patch.object(local_worker.os, "name", "nt"))
-        self.enterContext(mock.patch.object(local_worker.platform, "machine", return_value="AMD64"))
-        self.enterContext(mock.patch.object(local_worker, "detect_nvidia_gpu_name", return_value=nvidia))
-        self.enterContext(mock.patch.object(local_worker.teachers, "directml_graphics", return_value=card))
+        self.enterContext(mock.patch.object(graphics_card.os, "name", "nt"))
+        self.enterContext(mock.patch.object(graphics_card.platform, "machine", return_value="AMD64"))
+        self.enterContext(mock.patch.object(graphics_card, "detect_nvidia_gpu_name", return_value=nvidia))
+        self.enterContext(mock.patch.object(graphics_card.teachers, "directml_graphics", return_value=card))
 
     def test_offer_only_without_nvidia_and_with_an_amd_or_intel_card(self):
         self.windows_with(RADEON)
-        self.assertEqual(local_worker.amd_offer(), {"card": RADEON, "choice": None})
-        local_worker._GPU_CHOICE.clear()
-        with mock.patch.object(local_worker, "detect_nvidia_gpu_name", return_value="NVIDIA GeForce RTX 4070"):
-            self.assertIsNone(local_worker.amd_offer())
-        local_worker._GPU_CHOICE.clear()
-        with mock.patch.object(local_worker.teachers, "directml_graphics", return_value=None):
-            self.assertIsNone(local_worker.amd_offer())
+        self.assertEqual(graphics_card.amd_offer(), {"card": RADEON, "choice": None})
+        graphics_card._GPU_CHOICE.clear()
+        with mock.patch.object(graphics_card, "detect_nvidia_gpu_name", return_value="NVIDIA GeForce RTX 4070"):
+            self.assertIsNone(graphics_card.amd_offer())
+        graphics_card._GPU_CHOICE.clear()
+        with mock.patch.object(graphics_card.teachers, "directml_graphics", return_value=None):
+            self.assertIsNone(graphics_card.amd_offer())
 
     def test_no_offer_outside_windows(self):
-        with mock.patch.object(local_worker.os, "name", "posix"):
-            self.assertIsNone(local_worker.amd_offer())
+        with mock.patch.object(graphics_card.os, "name", "posix"):
+            self.assertIsNone(graphics_card.amd_offer())
 
     def test_choice_is_remembered_per_computer(self):
         self.windows_with(RADEON)
-        local_worker.save_amd_choice("yes")
-        local_worker._GPU_CHOICE.clear()
-        self.assertEqual(local_worker.amd_choice(), "yes")
+        graphics_card.save_amd_choice("yes")
+        graphics_card._GPU_CHOICE.clear()
+        self.assertEqual(graphics_card.amd_choice(), "yes")
         saved = json.loads((self.folder / "gpu-choice.json").read_text(encoding="utf-8"))
         self.assertEqual((saved["amd"], saved["card"]["name"]), ("yes", RADEON["name"]))
         with self.assertRaises(RuntimeError):
-            local_worker.save_amd_choice("maybe")
+            graphics_card.save_amd_choice("maybe")
 
     def test_without_yes_ml_worker_keeps_the_card_alone(self):
         self.windows_with(RADEON)
-        self.assertEqual(local_worker.gpu_environment(), {"RECO_ONNX_INFERENCE": "off", "RECO_VLM_RUNTIME": "cpu"})
-        local_worker.save_amd_choice("no")
-        self.assertEqual(local_worker.gpu_environment(), {"RECO_ONNX_INFERENCE": "off", "RECO_VLM_RUNTIME": "cpu"})
+        self.assertEqual(graphics_card.gpu_environment(), {"RECO_ONNX_INFERENCE": "off", "RECO_VLM_RUNTIME": "cpu"})
+        graphics_card.save_amd_choice("no")
+        self.assertEqual(graphics_card.gpu_environment(), {"RECO_ONNX_INFERENCE": "off", "RECO_VLM_RUNTIME": "cpu"})
         os.environ["RECO_VLM_RUNTIME"] = "vulkan"  # set by the user: wins
-        self.assertEqual(local_worker.gpu_environment(), {"RECO_ONNX_INFERENCE": "off"})
-        local_worker.save_amd_choice("yes")
-        self.assertEqual(local_worker.gpu_environment(), {})
+        self.assertEqual(graphics_card.gpu_environment(), {"RECO_ONNX_INFERENCE": "off"})
+        graphics_card.save_amd_choice("yes")
+        self.assertEqual(graphics_card.gpu_environment(), {})
 
     def test_tier_uses_the_card_only_after_yes(self):
         self.windows_with(RADEON)
-        self.enterContext(mock.patch.object(local_worker, "nvidia_vram_gb", return_value=None))
-        self.enterContext(mock.patch.dict(local_worker._TIER_CACHE, clear=True))
-        local_worker.save_amd_choice("no")
-        self.assertEqual(local_worker.detected_tier(), "weak")
-        local_worker.save_amd_choice("yes")
-        self.assertEqual(local_worker.detected_tier(), "medium")
+        self.enterContext(mock.patch.object(graphics_card, "nvidia_vram_gb", return_value=None))
+        self.enterContext(mock.patch.dict(graphics_card._TIER_CACHE, clear=True))
+        graphics_card.save_amd_choice("no")
+        self.assertEqual(graphics_card.detected_tier(), "weak")
+        graphics_card.save_amd_choice("yes")
+        self.assertEqual(graphics_card.detected_tier(), "medium")
 
 
 class GpuProblemTests(unittest.TestCase):

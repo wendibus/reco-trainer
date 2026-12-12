@@ -11,6 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).parents[1]
 sys.path.insert(0, str(ROOT))
 import amd_training  # noqa: E402
+import graphics_card  # noqa: E402
 import yolo_training  # noqa: E402
 
 MIOPEN_ERROR = "RuntimeError: miopenStatusUnknownError ('type_traits' file not found)"
@@ -132,7 +133,7 @@ class WorkerTests(unittest.TestCase):
         worker = self.load("amd_yolo_local_worker", "local_worker.py")
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            with mock.patch.object(worker, "rocm_folder", return_value=folder):
+            with mock.patch.object(graphics_card, "rocm_folder", return_value=folder):
                 self.assertNotIn("RECO_NO_MIOPEN", worker.rocm_training_env())
                 amd_training.write_state(folder, {"verified": {"batchNorm": False}})
                 self.assertEqual(worker.rocm_training_env()["RECO_NO_MIOPEN"], "1")
