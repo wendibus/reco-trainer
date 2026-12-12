@@ -37,6 +37,24 @@ import sam3_labeler  # standard library only at module level: ML labeling with S
 import teachers  # standard library only at module level: hardware tiers
 import vlm  # standard library only: the app-managed VLM (llama-server + Qwen3.5)
 import yolo_training  # standard library only at import; installs Ultralytics on request
+from worker_base import (  # standard library only: files, processes, environments
+    atomic_json,
+    backup_project,
+    CANCEL_REQUESTED,
+    MIN_PYTHON,
+    ml_venv,
+    OperationCancelled,
+    popen_tracked,
+    python_candidates,
+    python_version_of,
+    raise_if_cancelled,
+    run_extraction_command,
+    shared_ml_env_dir,
+    terminate_active_processes,
+    untrack,
+    utc_now,
+    venv_python_path,
+)
 
 
 HOST = os.environ.get("RECO_BIND_HOST", "127.0.0.1")
@@ -73,10 +91,6 @@ SPORT_CATEGORIES = {
 }
 
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
 def localized(german: str, english: str, spanish: str | None = None, french: str | None = None) -> str:
     """Pick the right translation for STATE's current language (see
     LocalState.language, set from each request's "language" field in
@@ -93,28 +107,6 @@ def localized(german: str, english: str, spanish: str | None = None, french: str
     if language == "fr":
         return french or english
     return german
-
-
-def atomic_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    temporary.replace(path)
-
-
-def backup_project(root: Path, reason: str) -> Path | None:
-    """Keep small, local JSON snapshots before a project-changing operation."""
-    source = root / "project.json"
-    if not source.is_file():
-        return None
-    backups = root / "backups"
-    backups.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-    target = backups / f"project-{stamp}-{safe_name(reason)}.json"
-    shutil.copy2(source, target)
-    for old in sorted(backups.glob("project-*.json"), reverse=True)[30:]:
-        old.unlink(missing_ok=True)
-    return target
 
 
 _ACCELERATOR_CACHE: dict[str, dict] = {}
@@ -300,10 +292,6 @@ def model_registry_snapshot(root: Path | None) -> list[dict]:
     return result
 
 
-def safe_name(value: str) -> str:
-    return "".join(character if character.isalnum() or character in " ._-" else "_" for character in value).strip() or "video"
-
-
 class LocalState:
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -441,15 +429,6 @@ def notify_change() -> None:
 
 STATE = LocalState()
 
-# Cooperative cancel for the running job: /api/cancel (or /api/jobs/<id>/cancel) sets this
-# event and stops every tracked subprocess with its whole process tree (ml_worker.py with
-# its data loaders, pip, ffmpeg, the frame extractor). Each job then tidies up after itself.
-CANCEL_REQUESTED = threading.Event()
-
-
-class OperationCancelled(Exception):
-    pass
-
 
 class WorkerUserError(RuntimeError):
     """ml_worker stopped with a message for the user (exit code 3), not a crash."""
@@ -457,84 +436,6 @@ class WorkerUserError(RuntimeError):
 
 # The last such message, so record_job_failure does not treat it as a graphics card failure.
 LAST_USER_ERROR: dict[str, str | None] = {"message": None}
-
-
-def raise_if_cancelled() -> None:
-    if CANCEL_REQUESTED.is_set():
-        raise OperationCancelled()
-
-
-ACTIVE_PROCESSES: set[subprocess.Popen] = set()
-_PROCESS_LOCK = threading.Lock()
-
-
-def popen_tracked(command: list[str], **kwargs) -> subprocess.Popen:
-    """Popen in its own process group/session so a cancel can stop the whole tree."""
-    if os.name == "nt":
-        kwargs["creationflags"] = kwargs.get("creationflags", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    else:
-        kwargs["start_new_session"] = True
-    process = subprocess.Popen(command, **kwargs)
-    with _PROCESS_LOCK:
-        ACTIVE_PROCESSES.add(process)
-    return process
-
-
-def untrack(process: subprocess.Popen) -> None:
-    with _PROCESS_LOCK:
-        ACTIVE_PROCESSES.discard(process)
-
-
-def terminate_process_tree(process: subprocess.Popen, grace: float = 5.0) -> None:
-    if process.poll() is not None:
-        return
-    try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
-        else:
-            os.killpg(process.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError, OSError):
-        pass
-    try:
-        process.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        try:
-            if os.name == "nt":
-                process.kill()
-            else:
-                os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
-            pass
-        process.wait()
-
-
-def terminate_active_processes() -> None:
-    with _PROCESS_LOCK:
-        processes = list(ACTIVE_PROCESSES)
-    for process in processes:
-        terminate_process_tree(process)
-
-
-def run_extraction_command(command: list[str], on_tick: Callable[[], None] | None = None) -> tuple[int, str]:
-    """Run ffmpeg or the Apple extractor; stop it as soon as a cancel is requested."""
-    process = popen_tracked(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
-    try:
-        while True:
-            try:
-                _, stderr = process.communicate(timeout=0.4)
-                if CANCEL_REQUESTED.is_set():
-                    raise OperationCancelled()
-                return process.returncode, stderr or ""
-            except subprocess.TimeoutExpired:
-                if CANCEL_REQUESTED.is_set():
-                    terminate_process_tree(process, grace=3.0)
-                    if process.stderr:
-                        process.stderr.close()
-                    raise OperationCancelled() from None
-                if on_tick:
-                    on_tick()
-    finally:
-        untrack(process)
 
 
 def output_snapshot(directories: list[Path]) -> dict[Path, float]:
@@ -2634,58 +2535,6 @@ def find_ml_worker() -> Path:
     raise RuntimeError(localized("Der lokale RF-DETR-Worker wurde nicht gefunden.", "The local RF-DETR worker was not found.", "No se encontró el proceso local de RF-DETR.", "Le processus RF-DETR local est introuvable."))
 
 
-# The concrete path class of this system, fixed at import (tests fake os.name for Windows).
-SYSTEM_PATH = type(Path(__file__))
-
-
-def shared_ml_env_dir() -> Path | None:
-    """The ML environment is set up once per computer, not once per project. None inside
-    Docker: there it stays in the project's .runtime folder on the mounted volume."""
-    configured = os.environ.get("RECO_ML_ENV")
-    if configured:
-        return SYSTEM_PATH(configured).expanduser()
-    base = vlm.app_data_dir()
-    return base / "ml-env" if base is not None else None
-
-
-def remembered_ml_venv(shared: Path) -> Path | None:
-    try:
-        value = json.loads((shared / "remembered.json").read_text(encoding="utf-8")).get("venv")
-    except (OSError, ValueError, AttributeError):
-        return None
-    return SYSTEM_PATH(value) if isinstance(value, str) and value else None
-
-
-def remember_ml_venv(shared: Path, venv: Path) -> None:
-    if remembered_ml_venv(shared) == venv:
-        return
-    try:
-        shared.mkdir(parents=True, exist_ok=True)
-        atomic_json(shared / "remembered.json", {"venv": str(venv)})
-    except OSError:
-        pass  # Remembering is a convenience: the project's own environment still works.
-
-
-def ml_venv(root: Path | None) -> Path:
-    """Which ML environment to use: the computer's shared one, else one set up in this project
-    before 0.26 (remembered for other projects), else the last remembered one. Without any of
-    them this is where "Set up ML" creates the shared one."""
-    shared = shared_ml_env_dir()
-    own = root / ".runtime" / "venv" if root is not None else None
-    if shared is None:
-        return own if own is not None else Path(".runtime") / "venv"
-    shared_venv = shared / "venv"
-    if venv_python_path(shared_venv).is_file():
-        return shared_venv
-    if own is not None and venv_python_path(own).is_file():
-        remember_ml_venv(shared, own)
-        return own
-    remembered = remembered_ml_venv(shared)
-    if remembered is not None and venv_python_path(remembered).is_file():
-        return remembered
-    return shared_venv
-
-
 def ml_setup_target(root: Path, venv: Path) -> Path:
     """"Set up ML" repairs the environment in use. One remembered from another project is
     only reused while it works; a too old one is replaced by the shared one and never
@@ -2696,57 +2545,6 @@ def ml_setup_target(root: Path, venv: Path) -> Path:
         return venv
     existing = python_version_of(venv_python_path(venv))
     return venv if existing is not None and existing >= MIN_PYTHON else shared / "venv"
-
-
-def venv_python_path(venv: Path) -> Path:
-    """Where `python -m venv <venv>` puts its interpreter - venv/bin/python3 on
-    macOS/Linux, venv/Scripts/python.exe on Windows. Hardcoding the POSIX layout
-    here previously made every local ML action after venv creation fail on
-    Windows with "[WinError 2] The system cannot find the file specified",
-    since that path never exists there.
-    """
-    if os.name == "nt":
-        return venv / "Scripts" / "python.exe"
-    return venv / "bin" / "python3"
-
-
-MIN_PYTHON = (3, 10)
-# Validated versions first, then newer/older supported ones.
-PYTHON_PREFERENCE = (12, 11, 13, 10)
-
-
-def python_version_of(executable: Path) -> tuple[int, int] | None:
-    """Return (major, minor) of the given interpreter, or None if it cannot be run."""
-    try:
-        result = subprocess.run(
-            [str(executable), "-c", "import sys; print(sys.version_info[0], sys.version_info[1])"],
-            capture_output=True, text=True, timeout=20,
-        )
-        major, minor = result.stdout.split()[:2]
-        return int(major), int(minor)
-    except Exception:
-        return None
-
-
-def python_candidates() -> list[Path]:
-    paths: list[Path] = []
-    for minor in PYTHON_PREFERENCE:
-        found = shutil.which(f"python3.{minor}")
-        if found:
-            paths.append(Path(found))
-        paths += [Path(f"/opt/homebrew/bin/python3.{minor}"), Path(f"/usr/local/bin/python3.{minor}")]
-    paths.append(Path(sys.executable))
-    for name in ("python3", "python"):
-        found = shutil.which(name)
-        if found:
-            paths.append(Path(found))
-    seen: set[str] = set()
-    unique: list[Path] = []
-    for path in paths:
-        if str(path) not in seen:
-            seen.add(str(path))
-            unique.append(path)
-    return unique
 
 
 def system_python() -> Path:
@@ -3360,7 +3158,6 @@ def install_directml_runtime(venv_python: Path) -> None:
             f"DirectML n’a pas pu être configuré, la détection s’exécute sur le CPU : {error}",
         ))
         run_logged([str(venv_python), "-m", "pip", "install", "--force-reinstall", "--no-deps", "onnxruntime"])
-
 
 
 # --- AMD / Intel graphics on Windows: ask once, test, report ------------------------------------
