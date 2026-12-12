@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,6 +95,7 @@ def untrack(process: subprocess.Popen) -> None:
 def terminate_process_tree(process: subprocess.Popen, grace: float = 5.0) -> None:
     if process.poll() is not None:
         return
+    deadline = time.monotonic() + grace
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
@@ -112,6 +114,20 @@ def terminate_process_tree(process: subprocess.Popen, grace: float = 5.0) -> Non
         except (ProcessLookupError, PermissionError, OSError):
             pass
         process.wait()
+    if os.name != "nt":
+        kill_left_over_group(process.pid, deadline)
+
+
+def kill_left_over_group(group: int, deadline: float) -> None:
+    """The first process is gone, but one it started may hang while shutting down (a training that a
+    batch started, for example) and keep its memory. It gets the rest of the grace period."""
+    try:
+        while time.monotonic() < deadline:
+            os.killpg(group, 0)  # raises when nobody is left (macOS: PermissionError when only zombies are)
+            time.sleep(0.05)
+        os.killpg(group, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
 
 
 def terminate_active_processes() -> None:

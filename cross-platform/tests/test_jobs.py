@@ -6,6 +6,7 @@ import tempfile as _tempfile
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -23,6 +24,7 @@ local_worker = importlib.util.module_from_spec(SPEC)
 # Never touch the real per-computer ML environment from a test.
 _os.environ.setdefault("RECO_ML_ENV", str(Path(_tempfile.mkdtemp(prefix="reco-ml-env-")) / "ml-env"))
 SPEC.loader.exec_module(local_worker)
+import worker_base  # noqa: E402 - found through the path local_worker was loaded from
 
 # Stands in for ml_worker.py: writes a partial export, starts a grandchild, reports a stage and
 # progress, then works "forever" - or fails at once when FAIL is in the arguments.
@@ -63,7 +65,6 @@ def pid_alive(pid: int) -> bool:
         return True
     # A killed child of a dead parent may linger as a zombie until reaped by init.
     try:
-        import subprocess
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
         return bool(state) and not state.startswith("Z")
     except OSError:
@@ -188,6 +189,19 @@ class CancelTests(JobTestCase):
         self.assertTrue((self.root / "exports" / "onnx" / "older-export.onnx").exists())
         self.assertTrue(wait_until(lambda: not pid_alive(grandchild), 5), "grandchild survived the cancel")
         self.assertIn("half-written files were removed", local_worker.STATE.message)
+
+    @unittest.skipIf(os.name == "nt", "taskkill /T /F already ends the whole tree on Windows")
+    def test_a_child_that_outlives_its_parent_is_stopped_too(self):
+        """A batch ends at once on SIGTERM, but the training it started can hang while shutting down."""
+        child = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(120)"
+        parent = f"import subprocess, sys, time; c = subprocess.Popen([sys.executable, '-c', {child!r}], stdout=subprocess.PIPE); c.stdout.readline(); print(c.pid, flush=True); time.sleep(120)"
+        process = worker_base.popen_tracked([sys.executable, "-c", parent], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(worker_base.untrack, process)
+        hanging = int(process.stdout.readline())
+        self.assertTrue(pid_alive(hanging))
+        worker_base.terminate_process_tree(process, grace=0.5)
+        self.assertTrue(wait_until(lambda: not pid_alive(hanging), 5), "the hanging child survived")
 
     def test_cancelled_training_keeps_its_checkpoint_and_says_so(self):
         job = local_worker.JOBS.submit("train", local_worker.ml_action, "train", {"language": "en", "epochs": 1})
