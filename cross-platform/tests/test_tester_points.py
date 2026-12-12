@@ -48,9 +48,9 @@ class TrainedClassesTests(unittest.TestCase):
 class InterfaceContractTests(unittest.TestCase):
     def test_pre_labelling_asks_about_the_field_first(self):
         page = (ROOT / "app" / "page.tsx").read_text(encoding="utf-8")
-        for start in ("startActiveLearning()", "startIndependentValidation()", "'/api/autolabel'"):
+        for start in ("startActiveLearning()", "startIndependentValidation()", "openMlLabeling()"):
             self.assertIn(start, page)
-        self.assertEqual(page.count("withFieldOffer(() =>"), 3)  # auto-label, extend dataset, independent test
+        self.assertEqual(page.count("withFieldOffer(() =>"), 3)  # labeling, extend dataset, independent test
         self.assertIn("noFieldYet()", page)
         dialog = (ROOT / "app" / "FieldOfferDialog.tsx").read_text(encoding="utf-8")
         for key in ("de:", "en:", "es:", "fr:"):

@@ -228,17 +228,20 @@ If one model is your best performer for the ball and a different one is your bes
 
 The older **CPU model (ONNX)** export writes RF-DETR's own ONNX layout (two outputs) for your own programs; Reco cannot read it and finds nothing with it.
 
-### ML labeling with SAM 3
+### Labeling: SAM 3, your model and Qwen vote
 
-**ML labeling (SAM 3)** in the side panel creates new, already labelled images from your videos. It also works as the very first step: with no project open, the folder you pick becomes the working folder and the project is created for the sport selected above.
+**Label images …** in the side panel is the one place for automatic labeling. It also works as the very first step: with no project open, the folder you pick becomes the working folder and the project is created for the sport selected above.
 
-1. Click **Choose video …** and pick a folder that contains the video (with several videos you choose one in the dialog).
-2. Mark the area to examine on the preview: in **Free form** trace around it with the mouse held down or click point by point; in **Rectangle** drag a box. Outside the area the image is greyed out and nothing is labelled.
-3. Set the number of images (taken evenly over the whole video), the classes, their search terms (short English terms work best, several separated by commas) and a minimum confidence per class.
-4. **Model**: *Accurate* uses SAM 3.1 at full precision (about 3.5 GB once), *Fast* a 5-bit SAM 3 (0.7 GB). **Search large areas in tiles** also finds small, distant players. Implausible boxes (lying "players", huge "balls") are dropped.
-5. **Second check with Qwen (VLM)** shows every box to a local vision-language model: player, goalkeeper or referee is confirmed or corrected, spectators and wrong balls are removed, changed images are flagged.
-6. **Independent test images** are made automatically (about a fifth of the number, at least 10): from the last ticked video when you tick two or more, otherwise from the last 15 % of the video. They are never trained on and are what the model comparison measures against.
-7. Start. The images go to the review queue like those of "Extend dataset"; check and correct the boxes before training.
+1. **Which images?** *Images in the project* adds boxes to images you already have: existing boxes never change, only classes an image does not have yet are added, images confirmed as empty are left out, and the field boundary applies. *New ones from videos* takes images from a folder of videos: tick the videos, draw the area on a preview (free form or rectangle), choose the number, and whether to crop to the area. Independent test images are set apart automatically.
+2. **Who votes?** SAM 3 and your own active model search independently (until you have trained one, the RF-DETR base model finds people and the ball). Qwen does not search; it looks at single boxes.
+   - A box both find counts.
+   - A box only one finds is disputed, and Qwen has the deciding vote. If your model and Qwen see a ball that SAM 3 missed, the ball stays; if Qwen agrees with SAM 3 that there is none, it goes.
+   - If they disagree on the role (player, goalkeeper, referee), Qwen picks it.
+   - A model abstains for classes it never learned; that is not a vote against.
+   - Without Qwen a disputed box stays and the image is flagged for review. With only one search method, Qwen checks every box.
+3. **Classes**: short English search terms for SAM 3, and per class the minimum confidence. **Whole pitch in view** limits each class to what the sport allows (basketball: 10 players, 2 referees, 1 ball); boxes with more votes are kept first. Implausible boxes (lying "players", huge "balls") are dropped.
+
+On computers without a capable graphics card only the model is preselected, because SAM 3 and Qwen would be very slow there. The model and Qwen need **Set up ML** first.
 
 SAM 3 is Meta's open-vocabulary segmentation model and not part of Reco Trainer: on first use you agree to Meta's SAM License and the app installs SAM 3 once into its own Python environment (next to the ML environment, so it can never break training). On Apple silicon it runs with MLX; on Windows and Linux with PyTorch (`facebook/sam3`, which needs access granted on Hugging Face and `hf auth login`). Cancelling keeps the images that are already labelled.
 

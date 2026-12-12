@@ -1598,10 +1598,26 @@ def ml_labeling_select(payload: dict) -> dict:
         infos.append((video, duration, width, height))
     shutil.rmtree(root / ".runtime" / "ml-labeling", ignore_errors=True)
     ML_LABELING.update(folder=folder, videos=infos)
+    return ml_labeling_info()
+
+
+def ml_labeling_info() -> dict:
+    """What the labeling dialog offers: the chosen videos (if any), the images already in the project,
+    the classes, and which of the three methods this computer and project have."""
+    root, project = STATE.project_root, STATE.project
+    if root is None or project is None:
+        raise RuntimeError(localized("Zuerst ein Trainingsprojekt öffnen.", "Open a training project first.", "Primero abre un proyecto de entrenamiento.", "Ouvrez d’abord un projet d’entraînement."))
     sport = str(project.get("sport") or "basketball")
+    frames = [frame for frame in project.get("frames") or [] if not frame.get("emptyConfirmed")]
+    trained = trained_classes(root, project)
     return {
-        "folder": str(folder),
-        "videos": [{"index": index, "name": video.name, "duration": duration, "width": width, "height": height} for index, (video, duration, width, height) in enumerate(infos)],
+        "folder": str(ML_LABELING["folder"] or ""),
+        "videos": [{"index": index, "name": video.name, "duration": duration, "width": width, "height": height} for index, (video, duration, width, height) in enumerate(ML_LABELING["videos"])],
+        "images": {
+            "all": len(frames), "unlabelled": sum(1 for frame in frames if not frame.get("annotations")),
+            "candidates": sum(1 for frame in frames if frame.get("reviewStatus") == "candidate"),
+        },
+        "trainedClasses": [name for name in SPORT_CATEGORIES.get(sport, SPORT_CATEGORIES["basketball"]) if name in trained], "tier": detected_tier(),
         "categories": list(SPORT_CATEGORIES.get(sport, SPORT_CATEGORIES["basketball"])),
         "prompts": sam3_labeler.default_prompts(sport),
         "backend": sam3_labeler.backend_name(), "model": sam3_labeler.model_id(),
@@ -1922,11 +1938,14 @@ def ml_labeling_job(payload: dict) -> None:
             raise_if_cancelled()
         if "model" in methods:
             next_stage("Eigenes Modell markiert", "Your model labels", "Tu modelo etiqueta", "Votre modèle annote")
-            size = payload.get("model") if payload.get("model") in {"nano", "small", "medium", "large"} else "nano"
+            library = model_library_snapshot(root)
+            active = next((item for item in library["packages"] if item.get("packageID") == library.get("activePackageID")), None) or {}
+            # The active model counts, not the size chosen for the next training.
+            size = next((name for name in (active.get("modelSize"), payload.get("model")) if name in {"nano", "small", "medium", "large"}), "nano")
             teacher = payload.get("teacher") if payload.get("teacher") in {"nano", "small", "medium", "large"} else "auto"
             run_logged([
                 str(ml_python), str(find_ml_worker()), "ml-label-detect", "--project", str(root), "--run", run,
-                "--model", size, "--categories", ",".join(categories), "--tier", tier_argument(payload), "--teacher", teacher,
+                "--model", size, "--categories", ",".join(categories), "--tier", tier_argument(payload), "--teacher", teacher, "--thresholds", json.dumps(thresholds),
                 *([] if vlm_check else ["--final"]), "--language", STATE.language,
             ])
             raise_if_cancelled()
@@ -1942,8 +1961,8 @@ def ml_labeling_job(payload: dict) -> None:
             + (f", davon {tests} unabhängige Testbilder." if tests else ".")
             + (f" Qwen: {verified.get('removed', 0)} entfernt, {verified.get('relabelled', 0)} umbenannt." if verified else ""),
             f"Labeling finished: {images} images with {boxes} boxes are ready for review.",
-            f"Etiquetado ML terminado: {images} imágenes con {boxes} cajas listas para revisar.",
-            f"Annotation ML terminée : {images} images avec {boxes} boîtes prêtes à être vérifiées.",
+            f"Etiquetado terminado: {images} imágenes con {boxes} cajas listas para revisar.",
+            f"Annotation terminée : {images} images avec {boxes} boîtes prêtes à être vérifiées.",
         ))
     except OperationCancelled:
         kept = drop_unfinished_ml_frames(root, run, prefix) if root is not None and prefix else 0
@@ -1956,7 +1975,7 @@ def ml_labeling_job(payload: dict) -> None:
             drop_unfinished_ml_frames(root, run, prefix)
         STATE.append_log(str(error))
         STATE.update(operation="error", busy=False, detail=None, error=str(error), message=localized(
-            "ML-Labeling fehlgeschlagen.", "ML labeling failed.", "El etiquetado ML falló.", "L’annotation ML a échoué.",
+            "Labeling fehlgeschlagen.", "Labeling failed.", "El etiquetado falló.", "L’annotation a échoué.",
         ))
 
 
@@ -4667,6 +4686,9 @@ class Handler(BaseHTTPRequestHandler):
                 folder = choose_video_folder(expansion=True)
                 job = JOBS.submit("independent-validation", expand_dataset, folder, payload, held_out=True)
                 self.json_response({"ok": True, "folder": str(folder), "job": job})
+            elif self.path == "/api/ml-labeling/info":
+                ML_LABELING.update(folder=None, videos=[])  # the dialog opens on the project's images
+                self.json_response({"ok": True, **ml_labeling_info()})
             elif self.path == "/api/ml-labeling/select":
                 if JOBS.has_pending():
                     raise RuntimeError(localized("Bitte warten, bis die laufenden Vorgänge beendet sind.", "Please wait until the running operations have finished.", "Espera a que terminen las operaciones en curso.", "Veuillez attendre la fin des opérations en cours."))

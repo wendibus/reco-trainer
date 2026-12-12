@@ -93,7 +93,7 @@ class RunTests(unittest.TestCase):
 
     def detect(self, rows, known=("ball", "player"), final=False):
         model = types.SimpleNamespace(predict=lambda paths, threshold: [Detections(rows)])
-        args = argparse.Namespace(project=str(self.root), run="r", model="nano", categories="ball,player,referee", threshold=0.25, tier="weak", teacher="auto", final=final, language="en")
+        args = argparse.Namespace(project=str(self.root), run="r", model="nano", categories="ball,player,referee", thresholds=json.dumps({"ball": 0.5}), tier="weak", teacher="auto", final=final, language="en")
         with mock.patch.object(ml_worker, "labeling_detectors", return_value=[(lambda: model, list(known), set())] if known else []):
             ml_worker.ml_label_detect(args)
 
@@ -136,6 +136,11 @@ class RunTests(unittest.TestCase):
         self.sam(self.PLAYER_SAM)
         self.detect([self.PLAYER, self.BALL])
         self.qwen({"is_ball": False})
+        self.assertEqual([item["category"] for item in self.frame()["annotations"]], ["player"])
+
+    def test_the_minimum_confidence_counts_per_class(self):
+        self.write(vote=False)
+        self.detect([((200, 60, 212, 72), 0.45, "ball"), ((50, 50, 80, 150), 0.45, "player")], final=True)
         self.assertEqual([item["category"] for item in self.frame()["annotations"]], ["player"])
 
     def test_an_unclear_answer_is_no_vote(self):

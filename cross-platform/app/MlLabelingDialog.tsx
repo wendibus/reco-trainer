@@ -7,7 +7,7 @@ export type MlLabelingVideo = { index: number; name: string; duration: number; w
 export type MlLabelingInfo = {
   folder: string; videos: MlLabelingVideo[]; categories: string[]; prompts: Record<string, string[]>;
   backend: 'mlx' | 'torch'; model: string; licenseAccepted: boolean; licenseUrl: string; maxImages: number; projectCreated?: boolean;
-  models?: { accurate: string; sam3?: string; fast: string }; thresholds?: Record<string, number>; vlmModels?: string[]; mlReady?: boolean; squadLimits?: Record<string, number>;
+  models?: { accurate: string; sam3?: string; fast: string }; thresholds?: Record<string, number>; vlmModels?: string[]; mlReady?: boolean; images: { all: number; unlabelled: number; candidates: number }; trainedClasses: string[]; tier: 'strong' | 'medium' | 'weak'; squadLimits?: Record<string, number>;
 };
 
 const MIN_SIZE = 0.03;
@@ -26,75 +26,120 @@ const TEXT: Record<Language, {
   title: string; intro: string; folder: string; video: string; videos: string; videosHint: string; autoTest: (tests: number, own: boolean) => string; autoTestHint: string; needVideo: string; position: string; positionHint: string;
   regionHint: string; freeHint: string; modeRect: string; modeFree: string; undoPoint: string; redraw: string; needPoints: string; points: (n: number) => string; region: (w: number, h: number) => string; whole: string; wholeHint: string;
   count: string; countHint: string; crop: string; cropHint: string; classes: string; promptHint: string;
-  threshold: string; thresholdHint: string; quality: string; qualityAccurate: string; qualitySam3: string; qualityFast: string; qualityHint: string; torchModel: (model: string) => string; hfHint: string; tileAll: string; tileAllHint: string; vlmCheck: string; vlmCheckHint: string; vlmNeedsSetup: string; vlmModel: string; minShort: string; fullField: string; fullFieldHint: string; maxShort: string; backend: (model: string, mlx: boolean) => string;
+  threshold: string; thresholdHint: string; quality: string; qualityAccurate: string; qualitySam3: string; qualityFast: string; qualityHint: string; torchModel: (model: string) => string; hfHint: string; tileAll: string; tileAllHint: string; vlmModel: string; minShort: string; fullField: string; fullFieldHint: string; maxShort: string; backend: (model: string, mlx: boolean) => string;
   license: string; licenseLink: string; licenseHint: string; cancel: string; cancelHint: string; needLicense: string; needClass: string; licenseTitle: string; start: string; startHint: string; loading: string; previewFailed: string;
 }> = {
   de: {
-    title: 'ML-Labeling mit SAM 3', intro: 'Ziehe im Bild ein Rechteck um den Bereich, der untersucht werden soll. SAM 3 erzeugt darin die gewählte Anzahl Bilder samt Boxen; sie landen zur Prüfung in der Warteschlange.',
+    title: 'Labeling', intro: 'Bilder automatisch markieren lassen und danach prüfen. Mehrere Methoden stimmen über jede Box ab.',
     folder: 'Ordner', video: 'Video', videos: 'Videos für dieses Labeling', videosHint: 'Die Bilder werden nach Länge auf die angekreuzten Videos verteilt. Der Bereich gilt für alle (feste Kamera).', autoTest: (n, own) => own ? `+ ${n} unabhängige Testbilder aus dem letzten angekreuzten Video` : `+ ${n} unabhängige Testbilder aus den letzten 15 % des Videos`, autoTestHint: 'Testbilder werden nie trainiert und dienen dem Modellvergleich. Etwa ein Fünftel der Trainingsbilder, mindestens 10.', needVideo: 'Mindestens ein Video ankreuzen.', position: 'Vorschau-Position', positionHint: 'Welches Bild des Videos als Vorschau gezeigt wird. Der Bereich gilt für alle Bilder.',
     regionHint: 'Rechteck aufziehen = Bereich wählen. Neu aufziehen ersetzt ihn.', freeHint: 'Freie Form: mit gedrückter Maus um den Bereich fahren oder Punkt für Punkt klicken (mindestens 3).', modeRect: 'Rechteck', modeFree: 'Freie Form', undoPoint: 'Letzten Punkt entfernen', redraw: 'Neu zeichnen', needPoints: 'Mindestens 3 Punkte setzen oder den Bereich umfahren.', points: (n) => `${n} Punkte`, region: (w, h) => `Bereich: ${w} × ${h} px`, whole: 'Ganzes Bild', wholeHint: 'Setzt den Bereich auf das ganze Bild zurück.',
     count: 'Anzahl Bilder', countHint: 'So viele Bilder werden gleichmäßig über das ganze Video verteilt entnommen.',
     crop: 'Bilder auf den Bereich zuschneiden', cropHint: 'An: gespeichert wird nur der Ausschnitt (größere Objekte, eigene Kameraansicht). Aus: das ganze Bild wird gespeichert, markiert wird nur im Bereich.',
     classes: 'Klassen und Suchbegriffe (englisch, mit Komma getrennt)', promptHint: 'Kurze englische Begriffe funktionieren am besten, z. B. „basketball“ oder „referee“.',
-    quality: 'Modell', qualityAccurate: 'Genau: SAM 3.1 (voll)', qualitySam3: 'Genau: SAM 3 (voll, zum Vergleich)', qualityFast: 'Schnell (klein)', torchModel: (model) => `SAM 3 (${model}, PyTorch) – SAM 3.1 gibt es hier nur auf Apple silicon`, hfHint: 'Die SAM-3-Gewichte sind bei Meta freigabepflichtig: vorher auf huggingface.co/facebook/sam3 Zugang beantragen und einmal „hf auth login“ im Terminal ausführen.', qualityHint: 'Genau nutzt das größte Modell in voller Genauigkeit (einmalig etwa 3,5 GB), Schnell ein stark verkleinertes (0,7 GB).', tileAll: 'Große Bereiche in Kacheln durchsuchen', tileAllHint: 'Sucht zusätzlich in überlappenden Ausschnitten – langsamer, findet aber kleine, weit entfernte Spieler. Der Ball wird immer in Kacheln gesucht.', vlmCheck: 'Zweitprüfung mit Qwen (VLM)', vlmCheckHint: 'Ein lokales Sprach-Bild-Modell prüft jede Box: Spieler, Torwart oder Schiedsrichter wird bestätigt oder korrigiert, Zuschauer und falsche Bälle werden entfernt. Lädt einmalig das Modell (Qwen4 35B: 37 GB, Qwen3.6 35B: 23 GB, 9B: 6,6 GB, 4B: 3,4 GB).', vlmNeedsSetup: 'Für die Zweitprüfung zuerst „ML einrichten“.', vlmModel: 'VLM', fullField: '🏟 Ganzes Spielfeld im Blick – Kaderlimit', fullFieldHint: 'Ist das ganze Feld im Bild, kann es nie mehr Spieler, Schiris, Bälle oder Körbe geben, als die Sportart erlaubt (Basketball: 10 Spieler, 2 Schiris, 1 Ball, 2 Körbe). Darüber hinaus bleiben nur die sichersten Boxen; solche Bilder werden zur Prüfung markiert. In Pausen (mehrere Bälle) ausschalten.', maxShort: 'max.', minShort: 'min.', threshold: 'Mindest-Sicherheit', thresholdHint: 'Niedriger findet mehr, aber auch mehr Fehltreffer. 0,30 ist ein guter Start.',
+    quality: 'SAM-Modell', qualityAccurate: 'Genau: SAM 3.1 (voll)', qualitySam3: 'Genau: SAM 3 (voll, zum Vergleich)', qualityFast: 'Schnell (klein)', torchModel: (model) => `SAM 3 (${model}, PyTorch) – SAM 3.1 gibt es hier nur auf Apple silicon`, hfHint: 'Die SAM-3-Gewichte sind bei Meta freigabepflichtig: vorher auf huggingface.co/facebook/sam3 Zugang beantragen und einmal „hf auth login“ im Terminal ausführen.', qualityHint: 'Genau nutzt das größte Modell in voller Genauigkeit (einmalig etwa 3,5 GB), Schnell ein stark verkleinertes (0,7 GB).', tileAll: 'Große Bereiche in Kacheln durchsuchen', tileAllHint: 'Sucht zusätzlich in überlappenden Ausschnitten – langsamer, findet aber kleine, weit entfernte Spieler. Der Ball wird immer in Kacheln gesucht.', vlmModel: 'Qwen', fullField: '🏟 Ganzes Spielfeld im Blick – Kaderlimit', fullFieldHint: 'Ist das ganze Feld im Bild, kann es nie mehr Spieler, Schiris, Bälle oder Körbe geben, als die Sportart erlaubt (Basketball: 10 Spieler, 2 Schiris, 1 Ball, 2 Körbe). Darüber hinaus bleiben nur die sichersten Boxen; solche Bilder werden zur Prüfung markiert. In Pausen (mehrere Bälle) ausschalten.', maxShort: 'max.', minShort: 'min.', threshold: 'Mindest-Sicherheit', thresholdHint: 'Niedriger findet mehr, aber auch mehr Fehltreffer. 0,30 ist ein guter Start.',
     backend: (model, mlx) => `Läuft lokal mit ${model} (${mlx ? 'MLX auf Apple silicon' : 'PyTorch'}). Beim ersten Start wird SAM 3 einmalig in eine eigene Umgebung installiert.`,
     license: 'Ich stimme der SAM License von Meta für die SAM-3-Gewichte zu.', licenseLink: 'Lizenz lesen', licenseHint: 'SAM 3 ist nicht Teil von Reco Trainer. Die Gewichte werden erst nach deiner Zustimmung geladen.',
-    needLicense: 'Zum Starten oben der SAM License zustimmen.', needClass: 'Mindestens eine Klasse auswählen.', licenseTitle: 'Lizenz für SAM 3 (einmalig)', cancel: 'Abbrechen', cancelHint: 'Schließt das Fenster, ohne zu starten.', start: 'Bilder erzeugen und markieren', startHint: 'Startet Extraktion und SAM-3-Markierung. Abbrechen ist jederzeit möglich, fertige Bilder bleiben.', loading: 'Lade Vorschau …', previewFailed: 'Vorschau konnte nicht geladen werden.',
+    needLicense: 'Zum Starten oben der SAM License zustimmen.', needClass: 'Mindestens eine Klasse auswählen.', licenseTitle: 'Lizenz für SAM 3 (einmalig)', cancel: 'Abbrechen', cancelHint: 'Schließt das Fenster, ohne zu starten.', start: 'Labeling starten', startHint: 'Startet das Labeling mit den gewählten Methoden. Abbrechen ist jederzeit möglich, fertige Bilder bleiben.', loading: 'Lade Vorschau …', previewFailed: 'Vorschau konnte nicht geladen werden.',
   },
   en: {
-    title: 'ML labeling with SAM 3', intro: 'Drag a rectangle around the area to examine. SAM 3 creates the chosen number of images in it, with boxes; they go to the review queue.',
+    title: 'Labeling', intro: 'Have images labelled automatically, then review them. Several methods vote on every box.',
     folder: 'Folder', video: 'Video', videos: 'Videos for this labeling', videosHint: 'The images are spread over the ticked videos by length. The area applies to all of them (fixed camera).', autoTest: (n, own) => own ? `+ ${n} independent test images from the last ticked video` : `+ ${n} independent test images from the last 15 % of the video`, autoTestHint: 'Test images are never trained on and are used to compare models. About a fifth of the training images, at least 10.', needVideo: 'Tick at least one video.', position: 'Preview position', positionHint: 'Which image of the video is shown as preview. The area applies to all images.',
     regionHint: 'Drag a rectangle to choose the area. Dragging again replaces it.', freeHint: 'Free form: hold the mouse and trace around the area, or click point by point (at least 3).', modeRect: 'Rectangle', modeFree: 'Free form', undoPoint: 'Remove last point', redraw: 'Draw again', needPoints: 'Set at least 3 points or trace the area.', points: (n) => `${n} points`, region: (w, h) => `Area: ${w} × ${h} px`, whole: 'Whole image', wholeHint: 'Resets the area to the whole image.',
     count: 'Number of images', countHint: 'This many images are taken, evenly spread over the whole video.',
     crop: 'Crop images to the area', cropHint: 'On: only the cut-out is stored (larger objects, its own camera view). Off: the whole image is stored, only the area is labelled.',
     classes: 'Classes and search terms (English, comma separated)', promptHint: 'Short English terms work best, e.g. “basketball” or “referee”.',
-    quality: 'Model', qualityAccurate: 'Accurate: SAM 3.1 (full)', qualitySam3: 'Accurate: SAM 3 (full, to compare)', qualityFast: 'Fast (small)', torchModel: (model) => `SAM 3 (${model}, PyTorch) – SAM 3.1 is only available on Apple silicon here`, hfHint: 'The SAM 3 weights are gated by Meta: request access at huggingface.co/facebook/sam3 beforehand and run “hf auth login” once in a terminal.', qualityHint: 'Accurate uses the largest model at full precision (about 3.5 GB once), Fast a strongly reduced one (0.7 GB).', tileAll: 'Search large areas in tiles', tileAllHint: 'Also searches overlapping cut-outs – slower, but finds small, distant players. The ball is always searched in tiles.', vlmCheck: 'Second check with Qwen (VLM)', vlmCheckHint: 'A local vision-language model checks every box: player, goalkeeper or referee is confirmed or corrected, spectators and wrong balls are removed. Downloads the model once (Qwen4 35B: 37 GB, Qwen3.6 35B: 23 GB, 9B: 6.6 GB, 4B: 3.4 GB).', vlmNeedsSetup: 'For the second check, run “Set up ML” first.', vlmModel: 'VLM', fullField: '🏟 Whole pitch in view – squad limit', fullFieldHint: 'With the whole field in the picture there can never be more players, referees, balls or hoops than the sport allows (basketball: 10 players, 2 referees, 1 ball, 2 hoops). Above that only the most confident boxes are kept, and such images are flagged for review. Switch it off for breaks (several balls).', maxShort: 'max.', minShort: 'min.', threshold: 'Minimum confidence', thresholdHint: 'Lower finds more, but also more false hits. 0.30 is a good start.',
+    quality: 'SAM model', qualityAccurate: 'Accurate: SAM 3.1 (full)', qualitySam3: 'Accurate: SAM 3 (full, to compare)', qualityFast: 'Fast (small)', torchModel: (model) => `SAM 3 (${model}, PyTorch) – SAM 3.1 is only available on Apple silicon here`, hfHint: 'The SAM 3 weights are gated by Meta: request access at huggingface.co/facebook/sam3 beforehand and run “hf auth login” once in a terminal.', qualityHint: 'Accurate uses the largest model at full precision (about 3.5 GB once), Fast a strongly reduced one (0.7 GB).', tileAll: 'Search large areas in tiles', tileAllHint: 'Also searches overlapping cut-outs – slower, but finds small, distant players. The ball is always searched in tiles.', vlmModel: 'Qwen', fullField: '🏟 Whole pitch in view – squad limit', fullFieldHint: 'With the whole field in the picture there can never be more players, referees, balls or hoops than the sport allows (basketball: 10 players, 2 referees, 1 ball, 2 hoops). Above that only the most confident boxes are kept, and such images are flagged for review. Switch it off for breaks (several balls).', maxShort: 'max.', minShort: 'min.', threshold: 'Minimum confidence', thresholdHint: 'Lower finds more, but also more false hits. 0.30 is a good start.',
     backend: (model, mlx) => `Runs locally with ${model} (${mlx ? 'MLX on Apple silicon' : 'PyTorch'}). On first use SAM 3 is installed once into its own environment.`,
     license: 'I agree to Meta’s SAM License for the SAM 3 weights.', licenseLink: 'Read the license', licenseHint: 'SAM 3 is not part of Reco Trainer. The weights are only downloaded after you agree.',
-    needLicense: 'To start, agree to the SAM License above.', needClass: 'Select at least one class.', licenseTitle: 'SAM 3 license (once)', cancel: 'Cancel', cancelHint: 'Closes the window without starting.', start: 'Create and label images', startHint: 'Starts extraction and SAM 3 labeling. You can cancel at any time; finished images are kept.', loading: 'Loading preview …', previewFailed: 'The preview could not be loaded.',
+    needLicense: 'To start, agree to the SAM License above.', needClass: 'Select at least one class.', licenseTitle: 'SAM 3 license (once)', cancel: 'Cancel', cancelHint: 'Closes the window without starting.', start: 'Start labeling', startHint: 'Starts labeling with the chosen methods. You can cancel at any time; finished images are kept.', loading: 'Loading preview …', previewFailed: 'The preview could not be loaded.',
   },
   es: {
-    title: 'Etiquetado ML con SAM 3', intro: 'Dibuja un rectángulo alrededor de la zona a examinar. SAM 3 crea en ella el número de imágenes elegido, con cajas; van a la cola de revisión.',
+    title: 'Etiquetado', intro: 'Etiqueta imágenes automáticamente y revísalas después. Varios métodos votan sobre cada caja.',
     folder: 'Carpeta', video: 'Vídeo', videos: 'Vídeos para este etiquetado', videosHint: 'Las imágenes se reparten entre los vídeos marcados según su duración. La zona vale para todos (cámara fija).', autoTest: (n, own) => own ? `+ ${n} imágenes de prueba independientes del último vídeo marcado` : `+ ${n} imágenes de prueba independientes del último 15 % del vídeo`, autoTestHint: 'Las imágenes de prueba nunca se entrenan y sirven para comparar modelos. Aproximadamente un quinto de las de entrenamiento, al menos 10.', needVideo: 'Marca al menos un vídeo.', position: 'Posición de la vista previa', positionHint: 'Qué imagen del vídeo se muestra como vista previa. La zona vale para todas las imágenes.',
     regionHint: 'Arrastra un rectángulo para elegir la zona. Volver a arrastrar la sustituye.', freeHint: 'Forma libre: mantén pulsado el ratón y rodea la zona, o haz clic punto a punto (al menos 3).', modeRect: 'Rectángulo', modeFree: 'Forma libre', undoPoint: 'Quitar el último punto', redraw: 'Dibujar de nuevo', needPoints: 'Marca al menos 3 puntos o rodea la zona.', points: (n) => `${n} puntos`, region: (w, h) => `Zona: ${w} × ${h} px`, whole: 'Imagen completa', wholeHint: 'Restablece la zona a la imagen completa.',
     count: 'Número de imágenes', countHint: 'Se toman tantas imágenes, repartidas por todo el vídeo.',
     crop: 'Recortar las imágenes a la zona', cropHint: 'Sí: solo se guarda el recorte (objetos más grandes, vista de cámara propia). No: se guarda la imagen completa y solo se etiqueta la zona.',
     classes: 'Clases y términos de búsqueda (en inglés, separados por comas)', promptHint: 'Funcionan mejor términos cortos en inglés, p. ej. «basketball» o «referee».',
-    quality: 'Modelo', qualityAccurate: 'Preciso: SAM 3.1 (completo)', qualitySam3: 'Preciso: SAM 3 (completo, para comparar)', qualityFast: 'Rápido (pequeño)', torchModel: (model) => `SAM 3 (${model}, PyTorch) – SAM 3.1 aquí solo está disponible en Apple silicon`, hfHint: 'Los pesos de SAM 3 requieren aprobación de Meta: solicita acceso en huggingface.co/facebook/sam3 antes y ejecuta una vez «hf auth login» en una terminal.', qualityHint: 'Preciso usa el modelo más grande con precisión completa (unos 3,5 GB una vez), Rápido uno muy reducido (0,7 GB).', tileAll: 'Buscar zonas grandes por mosaicos', tileAllHint: 'Busca además en recortes solapados: más lento, pero encuentra jugadores pequeños y lejanos. El balón siempre se busca por mosaicos.', vlmCheck: 'Segunda revisión con Qwen (VLM)', vlmCheckHint: 'Un modelo local de visión y lenguaje revisa cada caja: confirma o corrige jugador, portero o árbitro y quita espectadores y balones falsos. Descarga el modelo una vez (Qwen4 35B: 37 GB, Qwen3.6 35B: 23 GB, 9B: 6,6 GB, 4B: 3,4 GB).', vlmNeedsSetup: 'Para la segunda revisión, primero «Configurar ML».', vlmModel: 'VLM', fullField: '🏟 Todo el campo a la vista – límite de plantilla', fullFieldHint: 'Con todo el campo en la imagen nunca puede haber más jugadores, árbitros, balones o canastas de los que permite el deporte (baloncesto: 10 jugadores, 2 árbitros, 1 balón, 2 canastas). Por encima se conservan solo las cajas más seguras y esas imágenes se marcan para revisar. Desactívalo en las pausas (varios balones).', maxShort: 'máx.', minShort: 'mín.', threshold: 'Confianza mínima', thresholdHint: 'Más bajo encuentra más, pero también más errores. 0,30 es un buen comienzo.',
+    quality: 'Modelo SAM', qualityAccurate: 'Preciso: SAM 3.1 (completo)', qualitySam3: 'Preciso: SAM 3 (completo, para comparar)', qualityFast: 'Rápido (pequeño)', torchModel: (model) => `SAM 3 (${model}, PyTorch) – SAM 3.1 aquí solo está disponible en Apple silicon`, hfHint: 'Los pesos de SAM 3 requieren aprobación de Meta: solicita acceso en huggingface.co/facebook/sam3 antes y ejecuta una vez «hf auth login» en una terminal.', qualityHint: 'Preciso usa el modelo más grande con precisión completa (unos 3,5 GB una vez), Rápido uno muy reducido (0,7 GB).', tileAll: 'Buscar zonas grandes por mosaicos', tileAllHint: 'Busca además en recortes solapados: más lento, pero encuentra jugadores pequeños y lejanos. El balón siempre se busca por mosaicos.', vlmModel: 'Qwen', fullField: '🏟 Todo el campo a la vista – límite de plantilla', fullFieldHint: 'Con todo el campo en la imagen nunca puede haber más jugadores, árbitros, balones o canastas de los que permite el deporte (baloncesto: 10 jugadores, 2 árbitros, 1 balón, 2 canastas). Por encima se conservan solo las cajas más seguras y esas imágenes se marcan para revisar. Desactívalo en las pausas (varios balones).', maxShort: 'máx.', minShort: 'mín.', threshold: 'Confianza mínima', thresholdHint: 'Más bajo encuentra más, pero también más errores. 0,30 es un buen comienzo.',
     backend: (model, mlx) => `Se ejecuta localmente con ${model} (${mlx ? 'MLX en Apple silicon' : 'PyTorch'}). La primera vez SAM 3 se instala una vez en su propio entorno.`,
     license: 'Acepto la SAM License de Meta para los pesos de SAM 3.', licenseLink: 'Leer la licencia', licenseHint: 'SAM 3 no forma parte de Reco Trainer. Los pesos solo se descargan tras tu aceptación.',
-    needLicense: 'Para empezar, acepta arriba la SAM License.', needClass: 'Selecciona al menos una clase.', licenseTitle: 'Licencia de SAM 3 (una vez)', cancel: 'Cancelar', cancelHint: 'Cierra la ventana sin iniciar.', start: 'Crear y etiquetar imágenes', startHint: 'Inicia la extracción y el etiquetado con SAM 3. Puedes cancelar en cualquier momento; las imágenes terminadas se conservan.', loading: 'Cargando vista previa …', previewFailed: 'No se pudo cargar la vista previa.',
+    needLicense: 'Para empezar, acepta arriba la SAM License.', needClass: 'Selecciona al menos una clase.', licenseTitle: 'Licencia de SAM 3 (una vez)', cancel: 'Cancelar', cancelHint: 'Cierra la ventana sin iniciar.', start: 'Iniciar el etiquetado', startHint: 'Inicia el etiquetado con los métodos elegidos. Puedes cancelar en cualquier momento; las imágenes terminadas se conservan.', loading: 'Cargando vista previa …', previewFailed: 'No se pudo cargar la vista previa.',
   },
   fr: {
-    title: 'Annotation ML avec SAM 3', intro: 'Tracez un rectangle autour de la zone à examiner. SAM 3 y crée le nombre d’images choisi, avec des boîtes ; elles vont dans la file de vérification.',
+    title: 'Annotation', intro: 'Faites annoter les images automatiquement, puis vérifiez-les. Plusieurs méthodes votent sur chaque boîte.',
     folder: 'Dossier', video: 'Vidéo', videos: 'Vidéos pour cette annotation', videosHint: 'Les images sont réparties sur les vidéos cochées selon leur durée. La zone vaut pour toutes (caméra fixe).', autoTest: (n, own) => own ? `+ ${n} images de test indépendantes de la dernière vidéo cochée` : `+ ${n} images de test indépendantes des derniers 15 % de la vidéo`, autoTestHint: 'Les images de test ne sont jamais entraînées et servent à comparer les modèles. Environ un cinquième des images d’entraînement, au moins 10.', needVideo: 'Cochez au moins une vidéo.', position: 'Position de l’aperçu', positionHint: 'Quelle image de la vidéo sert d’aperçu. La zone vaut pour toutes les images.',
     regionHint: 'Tracez un rectangle pour choisir la zone. Le retracer la remplace.', freeHint: 'Forme libre : maintenez la souris et entourez la zone, ou cliquez point par point (au moins 3).', modeRect: 'Rectangle', modeFree: 'Forme libre', undoPoint: 'Retirer le dernier point', redraw: 'Redessiner', needPoints: 'Placez au moins 3 points ou entourez la zone.', points: (n) => `${n} points`, region: (w, h) => `Zone : ${w} × ${h} px`, whole: 'Image entière', wholeHint: 'Remet la zone sur l’image entière.',
     count: 'Nombre d’images', countHint: 'Autant d’images sont prises, réparties sur toute la vidéo.',
     crop: 'Recadrer les images sur la zone', cropHint: 'Activé : seul le recadrage est enregistré (objets plus grands, vue de caméra propre). Désactivé : l’image entière est enregistrée, seule la zone est annotée.',
     classes: 'Classes et termes de recherche (en anglais, séparés par des virgules)', promptHint: 'Des termes anglais courts fonctionnent le mieux, p. ex. « basketball » ou « referee ».',
-    quality: 'Modèle', qualityAccurate: 'Précis : SAM 3.1 (complet)', qualitySam3: 'Précis : SAM 3 (complet, pour comparer)', qualityFast: 'Rapide (petit)', torchModel: (model) => `SAM 3 (${model}, PyTorch) – SAM 3.1 n’est disponible ici que sur Apple silicon`, hfHint: 'Les poids SAM 3 sont soumis à l’accord de Meta : demandez l’accès sur huggingface.co/facebook/sam3 au préalable et exécutez une fois « hf auth login » dans un terminal.', qualityHint: 'Précis utilise le plus grand modèle en pleine précision (environ 3,5 Go une fois), Rapide un modèle très réduit (0,7 Go).', tileAll: 'Chercher les grandes zones par tuiles', tileAllHint: 'Cherche aussi dans des découpes qui se chevauchent : plus lent, mais trouve les joueurs petits et lointains. Le ballon est toujours cherché par tuiles.', vlmCheck: 'Seconde vérification avec Qwen (VLM)', vlmCheckHint: 'Un modèle vision-langage local vérifie chaque boîte : joueur, gardien ou arbitre est confirmé ou corrigé, spectateurs et faux ballons sont retirés. Télécharge le modèle une fois (Qwen4 35B : 37 Go, Qwen3.6 35B : 23 Go, 9B : 6,6 Go, 4B : 3,4 Go).', vlmNeedsSetup: 'Pour la seconde vérification, d’abord « Configurer le ML ».', vlmModel: 'VLM', fullField: '🏟 Tout le terrain en vue – limite d’effectif', fullFieldHint: 'Avec tout le terrain dans l’image, il ne peut jamais y avoir plus de joueurs, d’arbitres, de ballons ou de paniers que le sport ne le permet (basket : 10 joueurs, 2 arbitres, 1 ballon, 2 paniers). Au-delà, seules les boîtes les plus sûres sont gardées et ces images sont signalées. À désactiver pendant les pauses (plusieurs ballons).', maxShort: 'max.', minShort: 'min.', threshold: 'Confiance minimale', thresholdHint: 'Plus bas trouve plus, mais aussi plus d’erreurs. 0,30 est un bon départ.',
+    quality: 'Modèle SAM', qualityAccurate: 'Précis : SAM 3.1 (complet)', qualitySam3: 'Précis : SAM 3 (complet, pour comparer)', qualityFast: 'Rapide (petit)', torchModel: (model) => `SAM 3 (${model}, PyTorch) – SAM 3.1 n’est disponible ici que sur Apple silicon`, hfHint: 'Les poids SAM 3 sont soumis à l’accord de Meta : demandez l’accès sur huggingface.co/facebook/sam3 au préalable et exécutez une fois « hf auth login » dans un terminal.', qualityHint: 'Précis utilise le plus grand modèle en pleine précision (environ 3,5 Go une fois), Rapide un modèle très réduit (0,7 Go).', tileAll: 'Chercher les grandes zones par tuiles', tileAllHint: 'Cherche aussi dans des découpes qui se chevauchent : plus lent, mais trouve les joueurs petits et lointains. Le ballon est toujours cherché par tuiles.', vlmModel: 'Qwen', fullField: '🏟 Tout le terrain en vue – limite d’effectif', fullFieldHint: 'Avec tout le terrain dans l’image, il ne peut jamais y avoir plus de joueurs, d’arbitres, de ballons ou de paniers que le sport ne le permet (basket : 10 joueurs, 2 arbitres, 1 ballon, 2 paniers). Au-delà, seules les boîtes les plus sûres sont gardées et ces images sont signalées. À désactiver pendant les pauses (plusieurs ballons).', maxShort: 'max.', minShort: 'min.', threshold: 'Confiance minimale', thresholdHint: 'Plus bas trouve plus, mais aussi plus d’erreurs. 0,30 est un bon départ.',
     backend: (model, mlx) => `Fonctionne localement avec ${model} (${mlx ? 'MLX sur Apple silicon' : 'PyTorch'}). À la première utilisation, SAM 3 est installé une fois dans son propre environnement.`,
     license: 'J’accepte la SAM License de Meta pour les poids SAM 3.', licenseLink: 'Lire la licence', licenseHint: 'SAM 3 ne fait pas partie de Reco Trainer. Les poids ne sont téléchargés qu’après votre accord.',
-    needLicense: 'Pour lancer, acceptez la SAM License ci-dessus.', needClass: 'Sélectionnez au moins une classe.', licenseTitle: 'Licence SAM 3 (une fois)', cancel: 'Annuler', cancelHint: 'Ferme la fenêtre sans démarrer.', start: 'Créer et annoter les images', startHint: 'Lance l’extraction et l’annotation SAM 3. Annulation possible à tout moment ; les images terminées sont conservées.', loading: 'Chargement de l’aperçu …', previewFailed: 'L’aperçu n’a pas pu être chargé.',
+    needLicense: 'Pour lancer, acceptez la SAM License ci-dessus.', needClass: 'Sélectionnez au moins une classe.', licenseTitle: 'Licence SAM 3 (une fois)', cancel: 'Annuler', cancelHint: 'Ferme la fenêtre sans démarrer.', start: 'Lancer l’annotation', startHint: 'Lance l’annotation avec les méthodes choisies. Annulation possible à tout moment ; les images terminées sont conservées.', loading: 'Chargement de l’aperçu …', previewFailed: 'L’aperçu n’a pas pu être chargé.',
   },
 };
 
-export const mlLabelingText = TEXT;
+/** Where the images come from and which methods vote. */
+const VOTE: Record<Language, {
+  images: string; fromProject: string; fromVideos: string; projectHint: string; videosHint: string; scope: Record<'all' | 'unlabelled' | 'candidates', string>; chooseFolder: string; otherFolder: string; noVideos: string; noImages: string;
+  methods: string; sam: string; samHint: string; own: (classes: string) => string; base: string; modelHint: string; baseHint: string; qwen: string; qwenHint: string; needsSetup: string; needMethod: string;
+  rule: Record<'three' | 'two' | 'qwenOne' | 'one', string>;
+}> = {
+  de: {
+    images: 'Welche Bilder?', fromProject: 'Bilder im Projekt', fromVideos: 'Neue aus Videos', projectHint: 'Vorhandene Boxen bleiben unverändert. Ergänzt werden nur Klassen, die auf einem Bild noch fehlen; die Feldgrenzen gelten.', videosHint: 'Entnimmt den Videos eines Ordners neue Bilder, auf Wunsch nur aus einem Bereich, und legt sie zur Prüfung vor.',
+    scope: { all: 'Alle Bilder', unlabelled: 'Nur Bilder ohne Boxen', candidates: 'Nur ungeprüfte Kandidaten' }, chooseFolder: 'Ordner mit Videos wählen …', otherFolder: 'Anderer Ordner …', noVideos: 'Zuerst einen Ordner mit Videos wählen.', noImages: 'In dieser Auswahl ist kein Bild.',
+    methods: 'Wer stimmt ab?', sam: 'SAM 3', samHint: 'Findet Objekte nach englischen Suchbegriffen. Gründlich, aber langsam; braucht eine gute Grafikkarte oder Apple silicon.',
+    own: (classes) => `Eigenes Modell (${classes})`, base: 'RF-DETR-Basismodell (Personen und Ball)', modelHint: 'Dein aktives trainiertes Modell. Schnell. Bei Klassen, die es nie gelernt hat, enthält es sich.', baseHint: 'Solange kein eigenes Modell trainiert ist. Erkennt Personen nur allgemein als Spieler; zu Torwart und Schiedsrichter enthält es sich.',
+    qwen: 'Qwen', qwenHint: 'Ein lokales Sprach-Bild-Modell schaut sich einzelne Boxen an. Es wird einmalig geladen (Qwen4 35B: 37 GB, Qwen3.6 35B: 23 GB, 9B: 6,6 GB, 4B: 3,4 GB).', needsSetup: 'Dafür zuerst „ML einrichten“.', needMethod: 'SAM 3 oder das Modell auswählen: Qwen prüft nur, es sucht nicht selbst.',
+    rule: { three: 'Die Mehrheit entscheidet: Finden beide eine Box, gilt sie. Findet sie nur einer, gibt Qwen den Ausschlag.', two: 'Finden beide eine Box, gilt sie. Findet sie nur einer, bleibt sie stehen und das Bild wird zur Prüfung markiert.', qwenOne: 'Qwen prüft jede gefundene Box und entfernt falsche.', one: 'Nur eine Methode: Es wird nicht abgestimmt.' },
+  },
+  en: {
+    images: 'Which images?', fromProject: 'Images in the project', fromVideos: 'New ones from videos', projectHint: 'Existing boxes stay as they are. Only classes an image does not have yet are added; the field boundary applies.', videosHint: 'Takes new images from the videos of a folder, from one area if you like, and queues them for review.',
+    scope: { all: 'All images', unlabelled: 'Only images without boxes', candidates: 'Only unreviewed candidates' }, chooseFolder: 'Choose a folder with videos …', otherFolder: 'Another folder …', noVideos: 'Choose a folder with videos first.', noImages: 'This selection has no images.',
+    methods: 'Who votes?', sam: 'SAM 3', samHint: 'Finds objects by English search terms. Thorough but slow; needs a good graphics card or Apple silicon.',
+    own: (classes) => `Your own model (${classes})`, base: 'RF-DETR base model (people and ball)', modelHint: 'Your active trained model. Fast. It abstains for classes it never learned.', baseHint: 'Used until you have trained a model. It only knows people in general, as players; it abstains on goalkeepers and referees.',
+    qwen: 'Qwen', qwenHint: 'A local vision-language model looks at single boxes. Downloaded once (Qwen4 35B: 37 GB, Qwen3.6 35B: 23 GB, 9B: 6.6 GB, 4B: 3.4 GB).', needsSetup: 'Run “Set up ML” first.', needMethod: 'Select SAM 3 or the model: Qwen only checks, it does not search.',
+    rule: { three: 'The majority decides: a box both find counts. If only one finds it, Qwen has the deciding vote.', two: 'A box both find counts. If only one finds it, it stays and the image is flagged for review.', qwenOne: 'Qwen checks every box found and removes wrong ones.', one: 'Only one method: there is no vote.' },
+  },
+  es: {
+    images: '¿Qué imágenes?', fromProject: 'Imágenes del proyecto', fromVideos: 'Nuevas de vídeos', projectHint: 'Las cajas existentes no cambian. Solo se añaden las clases que faltan en una imagen; se aplican los límites del campo.', videosHint: 'Toma imágenes nuevas de los vídeos de una carpeta, si quieres solo de una zona, y las pone en cola para revisar.',
+    scope: { all: 'Todas las imágenes', unlabelled: 'Solo imágenes sin cajas', candidates: 'Solo candidatas sin revisar' }, chooseFolder: 'Elegir una carpeta con vídeos …', otherFolder: 'Otra carpeta …', noVideos: 'Elige primero una carpeta con vídeos.', noImages: 'No hay imágenes en esta selección.',
+    methods: '¿Quién vota?', sam: 'SAM 3', samHint: 'Encuentra objetos por términos en inglés. Minucioso pero lento; necesita una buena tarjeta gráfica o Apple silicon.',
+    own: (classes) => `Tu propio modelo (${classes})`, base: 'Modelo base RF-DETR (personas y balón)', modelHint: 'Tu modelo entrenado activo. Rápido. Se abstiene en las clases que nunca aprendió.', baseHint: 'Mientras no hayas entrenado un modelo. Solo reconoce personas en general, como jugadores; se abstiene con porteros y árbitros.',
+    qwen: 'Qwen', qwenHint: 'Un modelo local de visión y lenguaje mira cajas concretas. Se descarga una vez (Qwen4 35B: 37 GB, Qwen3.6 35B: 23 GB, 9B: 6,6 GB, 4B: 3,4 GB).', needsSetup: 'Primero «Configurar ML».', needMethod: 'Selecciona SAM 3 o el modelo: Qwen solo revisa, no busca.',
+    rule: { three: 'Decide la mayoría: si ambos encuentran una caja, vale. Si solo la encuentra uno, decide Qwen.', two: 'Si ambos encuentran una caja, vale. Si solo la encuentra uno, se conserva y la imagen se marca para revisar.', qwenOne: 'Qwen revisa cada caja encontrada y quita las erróneas.', one: 'Un solo método: no hay votación.' },
+  },
+  fr: {
+    images: 'Quelles images ?', fromProject: 'Images du projet', fromVideos: 'Nouvelles depuis des vidéos', projectHint: 'Les boîtes existantes ne changent pas. Seules les classes absentes d’une image sont ajoutées ; les limites du terrain s’appliquent.', videosHint: 'Prend de nouvelles images dans les vidéos d’un dossier, d’une seule zone si vous voulez, et les met en file de vérification.',
+    scope: { all: 'Toutes les images', unlabelled: 'Seulement les images sans boîtes', candidates: 'Seulement les candidates non vérifiées' }, chooseFolder: 'Choisir un dossier de vidéos …', otherFolder: 'Autre dossier …', noVideos: 'Choisissez d’abord un dossier de vidéos.', noImages: 'Cette sélection ne contient aucune image.',
+    methods: 'Qui vote ?', sam: 'SAM 3', samHint: 'Trouve les objets à partir de termes anglais. Minutieux mais lent ; demande une bonne carte graphique ou Apple silicon.',
+    own: (classes) => `Votre propre modèle (${classes})`, base: 'Modèle de base RF-DETR (personnes et ballon)', modelHint: 'Votre modèle entraîné actif. Rapide. Il s’abstient pour les classes qu’il n’a jamais apprises.', baseHint: 'Tant que vous n’avez pas entraîné de modèle. Il ne reconnaît que des personnes en général, comme joueurs ; il s’abstient pour les gardiens et arbitres.',
+    qwen: 'Qwen', qwenHint: 'Un modèle vision-langage local examine des boîtes précises. Téléchargé une fois (Qwen4 35B : 37 Go, Qwen3.6 35B : 23 Go, 9B : 6,6 Go, 4B : 3,4 Go).', needsSetup: 'D’abord « Configurer le ML ».', needMethod: 'Sélectionnez SAM 3 ou le modèle : Qwen vérifie seulement, il ne cherche pas.',
+    rule: { three: 'La majorité décide : une boîte trouvée par les deux est retenue. Si un seul la trouve, Qwen tranche.', two: 'Une boîte trouvée par les deux est retenue. Si un seul la trouve, elle reste et l’image est signalée.', qwenOne: 'Qwen vérifie chaque boîte trouvée et retire les fausses.', one: 'Une seule méthode : pas de vote.' },
+  },
+};
 
 /** The side-panel entry that opens the dialog. */
 export const mlLabelingSection: Record<Language, { title: string; button: string; detail: string; hint: string; quickStart: string }> = {
-  de: { title: 'ML-Labeling (SAM 3)', button: 'Video wählen …', detail: 'Bereich im Bild wählen, Anzahl festlegen – SAM 3 erzeugt Bilder samt Boxen zur Prüfung.', hint: 'Fragt nach einem Ordner mit einem Video. Danach Bereich, Anzahl und Klassen wählen.', quickStart: 'Direkt loslegen: Arbeitsordner mit Videos wählen – das Projekt wird angelegt, SAM 3 erzeugt Trainings- und Testbilder samt Boxen.' },
-  en: { title: 'ML labeling (SAM 3)', button: 'Choose video …', detail: 'Pick an area of the image and a number – SAM 3 creates images with boxes for review.', hint: 'Asks for a folder with a video. Then choose the area, number and classes.', quickStart: 'Start right away: choose a working folder with videos – the project is created, SAM 3 makes training and test images with boxes.' },
-  es: { title: 'Etiquetado ML (SAM 3)', button: 'Elegir vídeo …', detail: 'Elige una zona de la imagen y un número: SAM 3 crea imágenes con cajas para revisar.', hint: 'Pide una carpeta con un vídeo. Después elige zona, número y clases.', quickStart: 'Empieza ya: elige una carpeta de trabajo con vídeos; se crea el proyecto y SAM 3 genera imágenes de entrenamiento y de prueba con cajas.' },
-  fr: { title: 'Annotation ML (SAM 3)', button: 'Choisir une vidéo …', detail: 'Choisissez une zone de l’image et un nombre : SAM 3 crée des images avec boîtes à vérifier.', hint: 'Demande un dossier avec une vidéo. Choisissez ensuite la zone, le nombre et les classes.', quickStart: 'Commencez tout de suite : choisissez un dossier de travail avec des vidéos ; le projet est créé et SAM 3 produit des images d’entraînement et de test avec boîtes.' },
+  de: { title: 'Labeling', button: 'Bilder markieren …', detail: 'SAM 3, dein Modell und Qwen stimmen über jede Box ab. Für Bilder im Projekt oder neue aus Videos.', hint: 'Öffnet die Auswahl: welche Bilder, welche Klassen und welche Methoden.', quickStart: 'Direkt loslegen: Arbeitsordner mit Videos wählen. Das Projekt wird angelegt, Trainings- und Testbilder samt Boxen entstehen automatisch.' },
+  en: { title: 'Labeling', button: 'Label images …', detail: 'SAM 3, your model and Qwen vote on every box. For images in the project or new ones from videos.', hint: 'Opens the choices: which images, which classes and which methods.', quickStart: 'Start right away: choose a working folder with videos. The project is created, with training and test images and their boxes.' },
+  es: { title: 'Etiquetado', button: 'Etiquetar imágenes …', detail: 'SAM 3, tu modelo y Qwen votan sobre cada caja. Para imágenes del proyecto o nuevas de vídeos.', hint: 'Abre las opciones: qué imágenes, qué clases y qué métodos.', quickStart: 'Empieza ya: elige una carpeta de trabajo con vídeos. Se crea el proyecto con imágenes de entrenamiento y de prueba y sus cajas.' },
+  fr: { title: 'Annotation', button: 'Annoter des images …', detail: 'SAM 3, votre modèle et Qwen votent sur chaque boîte. Pour les images du projet ou de nouvelles depuis des vidéos.', hint: 'Ouvre les choix : quelles images, quelles classes et quelles méthodes.', quickStart: 'Commencez tout de suite : choisissez un dossier de travail avec des vidéos. Le projet est créé, avec des images d’entraînement et de test et leurs boîtes.' },
 };
 
-/** Choose video, area, number of images and classes, then start the "ml-labeling" job. */
-export default function MlLabelingDialog({ language, api, info, onCancel, onStart }: {
-  language: Language; api: string; info: MlLabelingInfo; onCancel: () => void;
+/** Choose the images, the classes and the voting methods, then start the "ml-labeling" job. */
+export default function MlLabelingDialog({ language, api, info, categoryName, onChooseFolder, onCancel, onStart }: {
+  language: Language; api: string; info: MlLabelingInfo; categoryName: (name: string) => string; onChooseFolder: () => Promise<void>; onCancel: () => void;
   onStart: (payload: Record<string, unknown>) => Promise<void>;
 }) {
   const t = TEXT[language];
+  const v = VOTE[language];
+  const hasVideos = info.videos.length > 0;
+  const [source, setSource] = useState<'project' | 'videos'>(hasVideos || !info.images.all ? 'videos' : 'project');
+  const [scope, setScope] = useState<'all' | 'unlabelled' | 'candidates'>('all');
+  // Without a capable graphics card SAM 3 would take minutes per image: leave it to the detector there.
+  const [useSam, setUseSam] = useState(info.tier !== 'weak' || !info.mlReady);
+  const [useModel, setUseModel] = useState(Boolean(info.mlReady));
   const [videoIndex, setVideoIndex] = useState(0);
   const [chosenVideos, setChosenVideos] = useState<number[]>(() => info.videos.map((item) => item.index));
   const [autoTest, setAutoTest] = useState(true);
@@ -111,7 +156,7 @@ export default function MlLabelingDialog({ language, api, info, onCancel, onStar
   const [quality, setQuality] = useState<'accurate' | 'sam3' | 'fast'>('accurate');
   const [tileAll, setTileAll] = useState(true);
   const [thresholds, setThresholds] = useState<Record<string, number>>(() => Object.fromEntries(info.categories.map((name) => [name, info.thresholds?.[name] ?? (name === 'ball' || name === 'puck' ? 0.25 : 0.35)])));
-  const [vlmCheck, setVlmCheck] = useState(Boolean(info.mlReady));
+  const [vlmCheck, setVlmCheck] = useState(Boolean(info.mlReady) && info.tier !== 'weak');
   const [vlmModel, setVlmModel] = useState(info.vlmModels?.[0] ?? 'qwen4-35b-a3b-vlm');
   const [selected, setSelected] = useState<string[]>(() => info.categories.filter((name) => !DEFAULT_OFF.has(name)));
   const [prompts, setPrompts] = useState<Record<string, string>>(() => Object.fromEntries(info.categories.map((name) => [name, (info.prompts[name] ?? [name]).join(', ')])));
@@ -120,7 +165,7 @@ export default function MlLabelingDialog({ language, api, info, onCancel, onStar
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
-  const video = info.videos[videoIndex] ?? info.videos[0];
+  const video = info.videos[videoIndex] ?? info.videos[0] ?? { index: 0, name: '', duration: 0, width: 1, height: 1 };
 
   useEffect(() => { setImageState('loading'); }, [videoIndex, position]);
 
@@ -174,7 +219,13 @@ export default function MlLabelingDialog({ language, api, info, onCancel, onStar
   const polygonPixels = mode === 'free' && freeReady ? polygon.map(([x, y]) => [Math.round(x * video.width), Math.round(y * video.height)]) : null;
   const testCount = Math.max(10, Math.min(150, Math.round(count * 0.2)));
   const ownTestVideo = chosenVideos.length >= 2;
-  const canStart = !starting && selected.length > 0 && licenseAccepted && count >= 1 && chosenVideos.length > 0 && (mode === 'rect' || freeReady);
+  const qwen = vlmCheck && Boolean(info.mlReady);
+  const rule = useSam && useModel ? (qwen ? v.rule.three : v.rule.two) : qwen ? v.rule.qwenOne : v.rule.one;
+  const blocked = source === 'videos' && !hasVideos ? v.noVideos : source === 'project' && !info.images[scope] ? v.noImages
+    : !useSam && !useModel ? v.needMethod : useSam && !licenseAccepted ? t.needLicense
+    : source === 'videos' && !chosenVideos.length ? t.needVideo : source === 'videos' && mode === 'free' && !freeReady ? t.needPoints
+    : !selected.length ? t.needClass : null;
+  const canStart = !starting && !blocked;
 
   async function start() {
     if (!canStart) return;
@@ -182,7 +233,8 @@ export default function MlLabelingDialog({ language, api, info, onCancel, onStar
     setError(null);
     try {
       await onStart({
-        video: video.index, videos: info.videos.map((item) => item.index).filter((index) => chosenVideos.includes(index)), autoTest, region: pixels, polygon: polygonPixels, count, crop, quality, tileAll, thresholds, fullField, limits: fullField ? Object.fromEntries(selected.filter((name) => limits[name]).map((name) => [name, limits[name]])) : {}, vlmCheck: vlmCheck && Boolean(info.mlReady), vlmModel, licenseAccepted,
+        source, scope, methods: [...(useSam ? ['sam3'] : []), ...(useModel ? ['model'] : [])],
+        ...(source === 'videos' ? { video: video.index, videos: info.videos.map((item) => item.index).filter((index) => chosenVideos.includes(index)), autoTest, region: pixels, polygon: polygonPixels, count, crop } : {}), quality, tileAll, thresholds, fullField, limits: fullField ? Object.fromEntries(selected.filter((name) => limits[name]).map((name) => [name, limits[name]])) : {}, vlmCheck: qwen, vlmModel, licenseAccepted,
         categories: selected,
         prompts: Object.fromEntries(selected.map((name) => [name, (prompts[name] ?? '').split(',').map((part) => part.trim()).filter(Boolean)])),
       });
@@ -196,12 +248,20 @@ export default function MlLabelingDialog({ language, api, info, onCancel, onStar
     <section className="field-editor-dialog ml-labeling-dialog" role="dialog" aria-modal="true" aria-labelledby="ml-labeling-title">
       <h2 id="ml-labeling-title">{t.title}</h2>
       <p className="field-editor-intro">{t.intro}</p>
-      <p className="field-editor-video">📁 {t.folder}: {info.folder}</p>
-      {!info.licenseAccepted && <div className={`ml-labeling-license${licenseAccepted ? ' accepted' : ''}`}>
-        <strong>{t.licenseTitle}</strong>
-        <label data-hint={t.licenseHint}><input type="checkbox" checked={licenseAccepted} onChange={(event) => setLicenseAccepted(event.target.checked)} /> {t.license}</label>
-        <small>{t.licenseHint} <a href={info.licenseUrl} target="_blank" rel="noreferrer">{t.licenseLink}</a></small>
-      </div>}
+      <fieldset className="ml-labeling-classes">
+        <legend>1 · {v.images}</legend>
+        <div className="ml-labeling-source">
+          <div className="segmented" role="group">
+            <button data-hint={v.projectHint} type="button" className={source === 'project' ? 'active' : ''} aria-pressed={source === 'project'} onClick={() => setSource('project')} disabled={!info.images.all}>{v.fromProject}</button>
+            <button data-hint={v.videosHint} type="button" className={source === 'videos' ? 'active' : ''} aria-pressed={source === 'videos'} onClick={() => setSource('videos')}>{v.fromVideos}</button>
+          </div>
+          {source === 'project' && <select aria-label={v.images} value={scope} onChange={(event) => setScope(event.target.value as typeof scope)}>{(['all', 'unlabelled', 'candidates'] as const).map((name) => <option key={name} value={name}>{v.scope[name]} ({info.images[name]})</option>)}</select>}
+          {source === 'videos' && hasVideos && <span className="field-editor-status">📁 {info.folder}</span>}
+          {source === 'videos' && <button data-hint={v.videosHint} type="button" className={hasVideos ? 'secondary-button' : 'primary-button'} onClick={() => void onChooseFolder()}>{hasVideos ? v.otherFolder : v.chooseFolder}</button>}
+        </div>
+        {source === 'project' && <small>{v.projectHint}</small>}
+      </fieldset>
+      {source === 'videos' && hasVideos && <>
       <div className="field-editor-controls">
         {info.videos.length > 1 && <label className="ml-labeling-field">{t.video}<select value={videoIndex} onChange={(event) => { setVideoIndex(Number(event.target.value)); resetArea(); }}>{info.videos.map((item) => <option key={item.index} value={item.index}>{item.name}</option>)}</select></label>}
         {info.videos.length === 1 && <span className="field-editor-status">🎥 {video.name}</span>}
@@ -236,32 +296,57 @@ export default function MlLabelingDialog({ language, api, info, onCancel, onStar
       </div>
       <div className="ml-labeling-grid">
         <label className="ml-labeling-field" data-hint={t.countHint}>{t.count}<input type="number" min="1" max={info.maxImages} step="5" value={count} onChange={(event) => setCount(Math.max(1, Math.min(info.maxImages, Math.round(Number(event.target.value) || 1))))} /></label>
-        {info.backend === 'mlx' ? <label className="ml-labeling-field" data-hint={t.qualityHint}>{t.quality}<select value={quality} onChange={(event) => setQuality(event.target.value as 'accurate' | 'sam3' | 'fast')}><option value="accurate">{t.qualityAccurate}</option>{info.models?.sam3 && info.models.sam3 !== info.models.accurate && <option value="sam3">{t.qualitySam3}</option>}<option value="fast">{t.qualityFast}</option></select></label> : <span className="field-editor-status" data-hint={t.hfHint}>{t.torchModel(info.model)}</span>}
-        <label className="cuda-toggle" data-hint={t.tileAllHint}><input type="checkbox" checked={tileAll} onChange={(event) => setTileAll(event.target.checked)} />{t.tileAll}</label>
-        <label className="cuda-toggle" data-hint={info.mlReady ? t.vlmCheckHint : t.vlmNeedsSetup}><input type="checkbox" checked={vlmCheck && Boolean(info.mlReady)} disabled={!info.mlReady} onChange={(event) => setVlmCheck(event.target.checked)} />{t.vlmCheck}</label>
-        {vlmCheck && info.mlReady && <label className="ml-labeling-field">{t.vlmModel}<select value={vlmModel} onChange={(event) => setVlmModel(event.target.value)}>{(info.vlmModels ?? ['qwen4-35b-a3b-vlm']).map((name) => <option key={name} value={name}>{name.replace('-vlm', '').replace('qwen', 'Qwen')}</option>)}</select></label>}
         <label className="cuda-toggle" data-hint={t.cropHint}><input type="checkbox" checked={crop} onChange={(event) => setCrop(event.target.checked)} />{t.crop}</label>
       </div>
       {info.videos.length > 1 && <fieldset className="ml-labeling-classes" data-hint={t.videosHint}>
         <legend>{t.videos}</legend>
         <div className="ml-labeling-videos">{info.videos.map((item) => <label key={item.index} className="cuda-toggle"><input type="checkbox" checked={chosenVideos.includes(item.index)} onChange={(event) => setChosenVideos((current) => event.target.checked ? [...current, item.index] : current.filter((index) => index !== item.index))} />{item.name} <small>({Math.max(1, Math.round(item.duration / 60))} min)</small></label>)}</div>
       </fieldset>}
-      <label className="cuda-toggle ml-labeling-autotest" data-hint={t.fullFieldHint}><input type="checkbox" checked={fullField} onChange={(event) => setFullField(event.target.checked)} />{t.fullField}</label>
       <label className="cuda-toggle ml-labeling-autotest" data-hint={t.autoTestHint}><input type="checkbox" checked={autoTest} onChange={(event) => setAutoTest(event.target.checked)} />{t.autoTest(testCount, ownTestVideo)}</label>
+      </>}
+      <fieldset className="ml-labeling-classes">
+        <legend>2 · {v.methods}</legend>
+        <div className="ml-labeling-voters">
+          <div className={`ml-labeling-voter${useSam ? ' active' : ''}`}>
+            <label data-hint={v.samHint}><input type="checkbox" checked={useSam} onChange={(event) => setUseSam(event.target.checked)} />{v.sam}</label>
+            <small>{v.samHint}</small>
+            {useSam && <>
+              {info.backend === 'mlx' ? <label className="ml-labeling-field" data-hint={t.qualityHint}>{t.quality}<select value={quality} onChange={(event) => setQuality(event.target.value as 'accurate' | 'sam3' | 'fast')}><option value="accurate">{t.qualityAccurate}</option>{info.models?.sam3 && info.models.sam3 !== info.models.accurate && <option value="sam3">{t.qualitySam3}</option>}<option value="fast">{t.qualityFast}</option></select></label> : <span className="field-editor-status" data-hint={t.hfHint}>{t.torchModel(info.model)}</span>}
+              <label className="cuda-toggle" data-hint={t.tileAllHint}><input type="checkbox" checked={tileAll} onChange={(event) => setTileAll(event.target.checked)} />{t.tileAll}</label>
+            </>}
+          </div>
+          <div className={`ml-labeling-voter${useModel ? ' active' : ''}`}>
+            <label data-hint={info.mlReady ? undefined : v.needsSetup}><input type="checkbox" checked={useModel} disabled={!info.mlReady} onChange={(event) => setUseModel(event.target.checked)} />{info.trainedClasses.length ? v.own(info.trainedClasses.map(categoryName).join(', ')) : v.base}</label>
+            <small>{!info.mlReady ? v.needsSetup : info.trainedClasses.length ? v.modelHint : v.baseHint}</small>
+          </div>
+          <div className={`ml-labeling-voter${qwen ? ' active' : ''}`}>
+            <label data-hint={info.mlReady ? undefined : v.needsSetup}><input type="checkbox" checked={qwen} disabled={!info.mlReady} onChange={(event) => setVlmCheck(event.target.checked)} />{v.qwen}</label>
+            <small>{info.mlReady ? v.qwenHint : v.needsSetup}</small>
+              {qwen && <label className="ml-labeling-field">{t.vlmModel}<select value={vlmModel} onChange={(event) => setVlmModel(event.target.value)}>{(info.vlmModels ?? ['qwen4-35b-a3b-vlm']).map((name) => <option key={name} value={name}>{name.replace('-vlm', '').replace('qwen', 'Qwen')}</option>)}</select></label>}
+          </div>
+        </div>
+        {(useSam || useModel) && <p className="ml-labeling-rule">{rule}</p>}
+      </fieldset>
+      {useSam && !info.licenseAccepted && <div className={`ml-labeling-license${licenseAccepted ? ' accepted' : ''}`}>
+        <strong>{t.licenseTitle}</strong>
+        <label data-hint={t.licenseHint}><input type="checkbox" checked={licenseAccepted} onChange={(event) => setLicenseAccepted(event.target.checked)} /> {t.license}</label>
+        <small>{t.licenseHint} <a href={info.licenseUrl} target="_blank" rel="noreferrer">{t.licenseLink}</a></small>
+      </div>}
+      <label className="cuda-toggle ml-labeling-autotest" data-hint={t.fullFieldHint}><input type="checkbox" checked={fullField} onChange={(event) => setFullField(event.target.checked)} />{t.fullField}</label>
       <fieldset className="ml-labeling-classes" data-hint={t.promptHint}>
-        <legend>{t.classes} · {t.threshold}</legend>
+        <legend>3 · {t.classes} · {t.threshold}</legend>
         {info.categories.map((name) => <div key={name} className="ml-labeling-class">
-          <label className="cuda-toggle"><input type="checkbox" checked={selected.includes(name)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, name] : current.filter((item) => item !== name))} />{name}</label>
-          <input type="text" value={prompts[name] ?? ''} disabled={!selected.includes(name)} onChange={(event) => setPrompts((current) => ({ ...current, [name]: event.target.value }))} />
+          <label className="cuda-toggle"><input type="checkbox" checked={selected.includes(name)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, name] : current.filter((item) => item !== name))} />{categoryName(name)}</label>
+          <input type="text" value={prompts[name] ?? ''} disabled={!useSam || !selected.includes(name)} onChange={(event) => setPrompts((current) => ({ ...current, [name]: event.target.value }))} />
           {fullField && <label className="ml-labeling-threshold" data-hint={t.fullFieldHint}>{t.maxShort}<input type="number" min="1" max="99" step="1" value={limits[name] ?? ''} placeholder="–" disabled={!selected.includes(name)} onChange={(event) => setLimits((current) => { const value = Math.round(Number(event.target.value)); const next = { ...current }; if (value > 0) next[name] = Math.min(99, value); else delete next[name]; return next; })} /></label>}
           <label className="ml-labeling-threshold" data-hint={t.thresholdHint}>{t.minShort}<input type="number" min="0.05" max="0.95" step="0.05" value={thresholds[name] ?? 0.35} disabled={!selected.includes(name)} onChange={(event) => setThresholds((current) => ({ ...current, [name]: Math.min(0.95, Math.max(0.05, Number(event.target.value) || 0.35)) }))} /></label>
         </div>)}
       </fieldset>
-      {info.backend !== 'mlx' && <p className="field-editor-hint">⚠ {t.hfHint}</p>}
-      <p className="field-editor-hint">{t.backend(info.models?.[quality] ?? info.model, info.backend === 'mlx')}</p>
+      {useSam && info.backend !== 'mlx' && <p className="field-editor-hint">⚠ {t.hfHint}</p>}
+      {useSam && <p className="field-editor-hint">{t.backend(info.models?.[quality] ?? info.model, info.backend === 'mlx')}</p>}
       {error && <div className="benchmark-error">{error}</div>}
       <div className="field-editor-actions">
-        {!starting && !canStart && <span className="ml-labeling-blocked">{!licenseAccepted ? t.needLicense : !chosenVideos.length ? t.needVideo : mode === 'free' && !freeReady ? t.needPoints : t.needClass}</span>}
+        {!starting && blocked && <span className="ml-labeling-blocked">{blocked}</span>}
         <button data-hint={t.cancelHint} type="button" className="secondary-button" onClick={onCancel}>{t.cancel}</button>
         <button data-hint={t.startHint} type="button" className="primary-button" onClick={() => void start()} disabled={!canStart}>{t.start}</button>
       </div>

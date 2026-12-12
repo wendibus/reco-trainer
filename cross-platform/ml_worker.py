@@ -2772,6 +2772,16 @@ def labeling_detectors(project_root: Path, size: str, base_size: str, categories
     return detectors
 
 
+def finish_labeling(document: dict[str, Any], language: str) -> None:
+    """Last step of a labeling run: a ball missing between two close images is filled in, and a ball
+    far off its path is flagged."""
+    import teachers
+    interpolated = teachers.interpolate_ball(document.get("frames", []))
+    if interpolated:
+        emit(localized(language, f"{interpolated} Ball-Positionen zwischen nahen Bildern interpoliert (zur Prüfung markiert).", f"{interpolated} ball positions interpolated between nearby frames (marked for review)."))
+    flag_temporal_outliers(document.get("frames", []))
+
+
 def ml_label_detect(args: argparse.Namespace) -> None:
     """The project's own detector as a labeling method of a run: alone, or as the second vote next to
     SAM 3 (see label_vote.py). Boxes both find are settled; the others are marked as disputed."""
@@ -2781,6 +2791,8 @@ def ml_label_detect(args: argparse.Namespace) -> None:
     project_root = Path(args.project).resolve()
     document = require_project(project_root, args.language)
     categories = [item for item in args.categories.split(",") if item]
+    given = json.loads(args.thresholds) if args.thresholds else {}
+    thresholds = {category: min(0.95, max(0.05, float(given.get(category, 0.35)))) for category in categories}
     frames = [frame for frame in document.get("frames", []) if (frame.get("mlLabeling") or {}).get("run") == args.run and not frame["mlLabeling"].get("detector")]
     detectors = labeling_detectors(project_root, args.model, teacher_size(args.teacher, hardware_tier(args.tier)), categories, args.language)
     known = {category for _load, wanted, _generic in detectors for category in wanted}
@@ -2811,7 +2823,7 @@ def ml_label_detect(args: argparse.Namespace) -> None:
                 if not region.whole:
                     path = Path(temporary) / "region.jpg"
                     region.image.save(path, quality=95)
-                detections = normalize_detection_batch(model.predict([str(path)], threshold=args.threshold), 1)[0]
+                detections = normalize_detection_batch(model.predict([str(path)], threshold=min(thresholds[name] for name in wanted)), 1)[0]
                 names = detections.data.get("class_name") if hasattr(detections, "data") else None
                 for position, corners in enumerate(detections.xyxy):
                     if names is not None:
@@ -2819,7 +2831,7 @@ def ml_label_detect(args: argparse.Namespace) -> None:
                     else:
                         name = {0: "person", 32: "sports ball"}.get(int(detections.class_id[position]), "")
                     category = names_to_category.get(name)
-                    if category in wanted:
+                    if category in wanted and float(detections.confidence[position]) >= thresholds[category]:
                         found[frame["id"]].append((tuple(float(value) for value in corners), float(detections.confidence[position]), category))
                 print(f"RECO_PROGRESS {number * len(frames) + index} {steps}", flush=True)
             del model
@@ -2848,6 +2860,8 @@ def ml_label_detect(args: argparse.Namespace) -> None:
         disputed += open_questions
         if index % 5 == 0 or index == len(frames):
             # Cropping rewrites the image: keep project.json close behind it.
+            if args.final and index == len(frames) and {"ball", "puck"} & set(categories):
+                finish_labeling(document, args.language)
             document["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             atomic_json(project_file(project_root), document)
     emit(localized(
@@ -2997,6 +3011,8 @@ def ml_label_verify(args: argparse.Namespace) -> None:
             label_vote.set_flag(frame, "vlm-issue", True)
         removed += stats["removed"]
         relabelled += stats["relabelled"]
+    if {"ball", "puck"} & set(roles):
+        finish_labeling(document, args.language)
     document["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     atomic_json(project_file(project_root), document)
     emit(localized(
@@ -6682,7 +6698,7 @@ def build_parser() -> argparse.ArgumentParser:
     detect_parser.add_argument("--run", required=True)
     detect_parser.add_argument("--model", default="nano")
     detect_parser.add_argument("--categories", required=True, help="the classes chosen for this run, comma separated")
-    detect_parser.add_argument("--threshold", type=float, default=0.25)
+    detect_parser.add_argument("--thresholds", default="", help="minimum confidence per class as JSON")
     detect_parser.add_argument("--tier", default="auto")
     detect_parser.add_argument("--teacher", default="auto")
     detect_parser.add_argument("--final", action="store_true", help="no VLM follows: apply the squad limits now")

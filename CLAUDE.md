@@ -30,6 +30,13 @@
 - SAM 3 runs in its own venv (must not break RF-DETR training). Its weights are under Meta's SAM License:
   opt-in in the dialog, never bundled. Everything else is Apache/MIT.
 
+## Labeling (one path, replaces the old auto-label button)
+- Job `ml-labeling` (`ml_labeling_job`): methods `sam3` (`sam3_labeler.py label`), `model` (`ml_worker.py ml-label-detect`),
+  then Qwen (`ml-label-verify`). `label_vote.py` holds the majority rule; only disputed boxes go to Qwen.
+- Runs on project images set `mlLabeling.existing`: their files and earlier boxes must never be changed or deleted.
+- Still on the old `autolabel` command: active learning and the independent test. Move them over, then delete
+  `auto_label`, `run_autolabel_pass`, `flag_ensemble_disagreement` and the `/api/autolabel` route.
+
 ## Refactoring plan (clean up the two big files)
 1. Step 0 (done): `worker_base.py` holds what works without `STATE` (files, cancel, child processes, Python
    environments). It must never import `local_worker`.
