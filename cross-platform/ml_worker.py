@@ -510,6 +510,10 @@ class OnnxDetections:
         self.data = {"class_name": class_name}
 
 
+# In classNames of an ONNX package: a class of the model this project does not use.
+IGNORED_CLASS = "-"
+
+
 class OnnxYoloModel:
     """Inference-only detector for an exported Ultralytics-style YOLO ONNX model with
     NMS built into the graph (output 1 x N x 6: x1, y1, x2, y2, confidence, class id).
@@ -575,6 +579,10 @@ class OnnxYoloModel:
             boxes[:, [1, 3]] = np.clip((boxes[:, [1, 3]] - top) / scale, 0, height)
             class_ids = rows[:, 5].astype(int)
             names = [self.class_names[value] if 0 <= value < len(self.class_names) else "" for value in class_ids]
+            if IGNORED_CLASS in names:
+                keep = np.array([name != IGNORED_CLASS for name in names])
+                rows, boxes, class_ids = rows[keep], boxes[keep], class_ids[keep]
+                names = [name for name in names if name != IGNORED_CLASS]
             results.append(OnnxDetections(boxes, rows[:, 4].astype(np.float64), class_ids, names))
         return results
 
@@ -4939,8 +4947,8 @@ def install_onnx_model(args: argparse.Namespace) -> None:
     for the project's sport and install it like "Import model" does.
 
     Same manifest as tools/make_onnx_package.py. Class names are given in model
-    class-id order; common external names are mapped (person -> player). The
-    package is kept in the project's inbox/ so it can be shared later.
+    class-id order; common external names are mapped (person -> player), "-" stands
+    for a class the project does not use. The package is kept in the project's inbox/ so it can be shared later.
     """
     project_root = Path(args.project).resolve()
     document = require_project(project_root, args.language)
@@ -4951,9 +4959,9 @@ def install_onnx_model(args: argparse.Namespace) -> None:
     name = package_file_slug(args.name or onnx_file.stem)
     allowed = sport_categories(sport)
     raw_names = [item.strip() for item in str(args.class_names).split(",") if item.strip()]
-    class_names = [normalized_label_class(item, allowed) for item in raw_names]
+    class_names = [IGNORED_CLASS if item == IGNORED_CLASS else normalized_label_class(item, allowed) for item in raw_names]
     unsupported = [raw for raw, mapped in zip(raw_names, class_names) if mapped is None]
-    if not raw_names or unsupported:
+    if unsupported or not set(class_names) - {IGNORED_CLASS}:
         raise SystemExit(localized(
             args.language,
             f"Klassen in der Reihenfolge der Klassen-IDs angeben, erlaubt: {', '.join(allowed)}" + (f" (nicht erkannt: {', '.join(unsupported)})" if unsupported else ""),
@@ -4964,6 +4972,7 @@ def install_onnx_model(args: argparse.Namespace) -> None:
     if not 64 <= int(args.input_size) <= 4096:
         raise SystemExit(localized(args.language, "Die Eingabegröße muss zwischen 64 und 4096 liegen.", "The input size must be between 64 and 4096.", "El tamaño de entrada debe estar entre 64 y 4096.", "La taille d’entrée doit être comprise entre 64 et 4096."))
     resolved = [str(item) for item in class_names]
+    used = sorted(set(resolved) - {IGNORED_CLASS})
     weight_name = f"weights/{name}.onnx"
     manifest = {
         "schemaVersion": 1,
@@ -4972,14 +4981,14 @@ def install_onnx_model(args: argparse.Namespace) -> None:
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "sport": sport,
         "modelSize": "small",
-        "classes": sorted(set(resolved)),
+        "classes": used,
         "classNames": resolved,
         "format": ONNX_FORMAT,
         "inputSize": int(args.input_size),
         "source": "external",
         "description": (
             f"Imported {sport} object detector (ONNX, input {int(args.input_size)} px) for "
-            f"{', '.join(resolved)}. Pre-labeling and benchmarking only; it cannot be fine-tuned."
+            f"{', '.join(used)}. Pre-labeling and benchmarking only; it cannot be fine-tuned."
         )[:500],
         "framework": {"name": "ONNX (YOLO, NMS built in)"},
         "weights": {"file": weight_name, "sha256": sha256_file(onnx_file)},
@@ -4994,8 +5003,8 @@ def install_onnx_model(args: argparse.Namespace) -> None:
         archive.write(onnx_file, weight_name)
     emit(localized(
         args.language,
-        f"ONNX-Modellpaket erstellt: inbox/{package.name} (Klassen: {', '.join(resolved)})",
-        f"ONNX model package created: inbox/{package.name} (classes: {', '.join(resolved)})",
+        f"ONNX-Modellpaket erstellt: inbox/{package.name} (Klassen: {', '.join(used)})",
+        f"ONNX model package created: inbox/{package.name} (classes: {', '.join(used)})",
     ))
     install_model_package(argparse.Namespace(project=str(project_root), file=str(package), language=args.language))
 
@@ -5034,7 +5043,8 @@ def validate_model_package_file(package: Path, language: str = "de") -> dict[str
                 or manifest.get("ensemble")
                 or not isinstance(class_names, list) or not class_names
                 or not all(isinstance(item, str) and item for item in class_names)
-                or not set(class_names).issubset({str(item) for item in manifest.get("classes") or []})
+                or not set(class_names) - {IGNORED_CLASS}
+                or not (set(class_names) - {IGNORED_CLASS}).issubset({str(item) for item in manifest.get("classes") or []})
                 or not isinstance(input_size, int) or isinstance(input_size, bool) or not 64 <= input_size <= 4096
             ):
                 raise SystemExit(localized(language, "Ungültige Angaben zum ONNX-Modell im Manifest.", "Invalid ONNX model details in the manifest."))
@@ -5513,10 +5523,15 @@ def dataset_rglob(source: Path, pattern: str):
         parts = path.relative_to(source).parts
         if not any(part.startswith(".") or part == "Reco Training" for part in parts):
             yield path
+
+
 LABEL_CLASS_ALIASES = {
     "player": "player", "players": "player", "person": "player", "people": "player",
     "ball": "ball", "soccer ball": "ball", "soccerball": "ball", "sports ball": "ball", "basketball": "ball",
-    "referee": "referee", "ref": "referee", "referees": "referee",
+    "football": "ball", "handball": "ball", "rugby ball": "ball", "balls": "ball",
+    "referee": "referee", "ref": "referee", "referees": "referee", "umpire": "referee",
+    "spieler": "player", "schiedsrichter": "referee", "torwart": "goalkeeper", "tor": "goal", "korb": "hoop",
+    "basketball hoop": "hoop",
     "goalkeeper": "goalkeeper", "keeper": "goalkeeper", "goalie": "goalkeeper",
     "goal": "goal", "goalpost": "goalpost", "hoop": "hoop", "basket": "hoop", "rim": "hoop", "puck": "puck",
 }
@@ -5742,6 +5757,80 @@ def split_role_of(image: Path, source: Path) -> str | None:
     return roles[-1] if roles else None
 
 
+def dataset_format(source: Path) -> str:
+    coco_present = any(
+        path.suffix.lower() == ".json" and '"annotations"' in path.read_text(encoding="utf-8", errors="ignore")[:2_000_000]
+        for path in sorted(dataset_rglob(source, "*.json"))[:50]
+    )
+    return "coco" if coco_present else "yolo"
+
+
+def dataset_class_counts(source: Path) -> dict[str, int]:
+    """Class name in the labels -> number of boxes, named exactly as import_labels meets them."""
+    counts: dict[str, int] = defaultdict(int)
+    if dataset_format(source) == "coco":
+        for json_path in sorted(dataset_rglob(source, "*.json")):
+            try:
+                document = load_json(json_path)
+            except (OSError, ValueError):
+                continue
+            if not (isinstance(document, dict) and all(isinstance(document.get(key), list) for key in ("images", "annotations", "categories"))):
+                continue
+            names = {item.get("id"): str(item.get("name", "")) for item in document["categories"] if isinstance(item, dict)}
+            for annotation in document["annotations"]:
+                if isinstance(annotation, dict):
+                    category = annotation.get("category_id")
+                    counts[names.get(category, f"class {category}")] += 1
+        return dict(counts)
+    class_names = yolo_class_names(source)
+    for image in dataset_rglob(source, "*"):
+        label_file = yolo_label_path(image) if image.suffix.lower() in IMPORT_IMAGE_SUFFIXES else None
+        for line in label_file.read_text(encoding="utf-8", errors="replace").splitlines() if label_file else []:
+            class_id = line.split()[0] if line.strip() else ""
+            if class_id.isdigit():
+                counts[class_names.get(int(class_id), f"class {int(class_id)}")] += 1
+    return dict(counts)
+
+
+def import_classes(args: argparse.Namespace) -> None:
+    """The classes of a foreign model or dataset with a suggestion which of ours each one is, as JSON."""
+    source = Path(args.source).expanduser().resolve()
+    allowed = sport_categories(args.sport)
+    result: dict[str, Any] = {"categories": allowed}
+    if source.is_dir():
+        counts = dataset_class_counts(source)
+        result["classes"] = [{"name": name, "count": count} for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
+    else:
+        import onnx_info
+        try:
+            info = onnx_info.read(source)
+        except (OSError, ValueError):
+            raise SystemExit(localized(args.language, "Diese Datei ist kein lesbares ONNX-Modell.", "This file is not a readable ONNX model.", "Este archivo no es un modelo ONNX legible.", "Ce fichier n’est pas un modèle ONNX lisible."))
+        if not onnx_info.has_nms_layout(info["outputs"]):
+            raise SystemExit(localized(
+                args.language,
+                "Dieses Modell hat nicht das passende Format. Es muss ein YOLO-Modell sein, das mit eingebautem NMS exportiert wurde (Ausgabe 1 × N × 6).",
+                "This model does not have the right format. It has to be a YOLO model exported with NMS built in (output 1 × N × 6).",
+                "Este modelo no tiene el formato adecuado. Debe ser un modelo YOLO exportado con NMS integrado (salida 1 × N × 6).",
+                "Ce modèle n’a pas le bon format. Il doit s’agir d’un modèle YOLO exporté avec NMS intégré (sortie 1 × N × 6).",
+            ))
+        result.update(inputSize=info["inputSize"], license=info["license"], classes=[{"name": name} for name in info["names"]])
+    for item in result["classes"]:
+        item["suggested"] = normalized_label_class(item["name"], allowed)
+    print(json.dumps(result, ensure_ascii=False))
+
+
+def parse_class_choice(text: str | None) -> dict[str, str]:
+    """{"Basketball": "ball", "Fan": ""} - the user's answer for the classes of a dataset, "" = leave out."""
+    try:
+        choice = json.loads(text or "{}")
+    except ValueError:
+        choice = None
+    if not isinstance(choice, dict):
+        raise SystemExit("--class-choice must be a JSON object")
+    return {str(name): str(category or "") for name, category in choice.items()}
+
+
 def import_labels(args: argparse.Namespace) -> None:
     """Import YOLO-txt or COCO labelled images from a folder into the project.
 
@@ -5758,17 +5847,14 @@ def import_labels(args: argparse.Namespace) -> None:
     if not source.is_dir():
         raise SystemExit(localized(args.language, "Der Quellordner wurde nicht gefunden.", "The source folder was not found."))
 
-    coco_present = any(
-        path.suffix.lower() == ".json" and '"annotations"' in path.read_text(encoding="utf-8", errors="ignore")[:2_000_000]
-        for path in sorted(dataset_rglob(source, "*.json"))[:50]
-    )
-    chosen = args.format if args.format != "auto" else ("coco" if coco_present else "yolo")
+    class_choice = parse_class_choice(getattr(args, "class_choice", ""))
+    chosen = args.format if args.format != "auto" else dataset_format(source)
     include_unlabelled = bool(getattr(args, "include_unlabelled", False))
     if chosen == "coco":
         items, stats = parse_coco_labels(source)
     else:
         class_names = {**yolo_class_names(source), **parse_class_map(args.class_map)}
-        if not class_names and not include_unlabelled:
+        if not class_names and not class_choice and not include_unlabelled:
             raise SystemExit(localized(
                 args.language,
                 "Keine Klassennamen gefunden. Eine data.yaml/classes.txt in den Ordner legen oder --class-map \"0=player,1=ball,2=referee\" angeben.",
@@ -5808,8 +5894,10 @@ def import_labels(args: argparse.Namespace) -> None:
         unlabelled = bool(item.get("unlabelled"))
         annotations: list[dict[str, Any]] = []
         for box in item["boxes"]:
-            category = normalized_label_class(box["class"], allowed)
+            category = class_choice.get(str(box["class"]))
             if category is None:
+                category = normalized_label_class(box["class"], allowed)
+            if category not in allowed:
                 skipped_classes[str(box["class"])] += 1
                 continue
             x1, y1 = max(0.0, box["x1"]), max(0.0, box["y1"])
@@ -6222,11 +6310,18 @@ def build_parser() -> argparse.ArgumentParser:
     download_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
     download_parser.set_defaults(func=download_models)
 
+    import_classes_parser = commands.add_parser("import-classes")
+    import_classes_parser.add_argument("--source", required=True, help="ONNX model or folder with a labelled dataset")
+    import_classes_parser.add_argument("--sport", required=True)
+    import_classes_parser.add_argument("--language", default="de", choices=["de", "en", "es", "fr"])
+    import_classes_parser.set_defaults(func=import_classes)
+
     import_labels_parser = commands.add_parser("import-labels")
     import_labels_parser.add_argument("--project", required=True)
     import_labels_parser.add_argument("--source", required=True, help="folder with images and YOLO-txt or COCO labels")
     import_labels_parser.add_argument("--format", choices=["auto", "yolo", "coco"], default="auto")
     import_labels_parser.add_argument("--class-map", default="", help='YOLO class ids, e.g. "0=player,1=ball,2=referee"')
+    import_labels_parser.add_argument("--class-choice", default="", help='JSON, class name in the labels -> our class or "" to leave it out')
     import_labels_parser.add_argument("--candidates", action="store_true", help="import as unreviewed suggestions instead of reviewed labels")
     import_labels_parser.add_argument("--overwrite", action="store_true", help="replace labels of frames that already have some")
     import_labels_parser.add_argument("--include-unlabelled", action="store_true", help="also add images without labels as frames to label (working folder)")

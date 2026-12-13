@@ -93,6 +93,43 @@ class LabelImportTests(unittest.TestCase):
         self.assertEqual(frames["b.png"]["annotations"], [])
         self.assertTrue((self.project / frame["relativePath"]).is_file())
 
+    def classes(self, source: Path, sport: str = "football") -> dict:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            ml_worker.import_classes(argparse.Namespace(source=str(source), sport=sport, language="en"))
+        return json.loads(output.getvalue())
+
+    def test_classes_of_a_dataset_come_with_count_and_suggestion(self):
+        found = self.classes(self.yolo_dataset())["classes"]
+        self.assertEqual({item["name"]: (item["count"], item["suggested"]) for item in found},
+                         {"person": (1, "player"), "ball": (1, "ball"), "referee": (1, "referee"), "ghost": (1, None)})
+
+    def test_classes_of_a_coco_dataset_are_the_names_the_import_meets(self):
+        source = self.root / "coco"
+        source.mkdir()
+        Image.new("RGB", (100, 100)).save(source / "a.jpg")
+        (source / "labels.json").write_text(json.dumps({
+            "images": [{"id": 1, "file_name": "a.jpg"}], "categories": [{"id": 0, "name": "all"}, {"id": 4, "name": "Basketball"}],
+            "annotations": [{"image_id": 1, "category_id": 4, "bbox": [10, 10, 20, 20]}, {"image_id": 1, "category_id": 9, "bbox": [50, 50, 20, 20]}],
+        }), encoding="utf-8")
+        found = self.classes(source, "basketball")["classes"]
+        self.assertEqual([(item["name"], item["suggested"]) for item in found], [("Basketball", "ball"), ("class 9", None)])
+        run_import(self.project, source, class_choice=json.dumps({"Basketball": "", "class 9": "goal"}))
+        self.assertEqual([box["category"] for box in self.frames()[0]["annotations"]], ["goal"])
+
+    def test_the_users_choice_wins_over_the_suggestion_and_can_leave_classes_out(self):
+        summary = run_import(self.project, self.yolo_dataset(), class_choice=json.dumps({"ghost": "goalkeeper", "person": ""}))
+        boxes = [box["category"] for frame in self.frames() for box in frame["annotations"]]
+        self.assertEqual(sorted(boxes), ["ball", "goalkeeper", "referee"])
+        self.assertEqual(summary["skippedClasses"], {"person": 1})
+
+    def test_labels_without_names_can_be_imported_with_a_choice(self):
+        source = self.yolo_dataset()
+        (source / "data.yaml").unlink()
+        self.assertIn(("class 0", None), [(item["name"], item["suggested"]) for item in self.classes(source)["classes"]])
+        run_import(self.project, source, class_choice=json.dumps({"class 0": "player"}))
+        self.assertEqual([box["category"] for frame in self.frames() for box in frame["annotations"]], ["player"])
+
     def test_polygon_lines_become_their_bounding_box(self):
         source = self.root / "poly"
         (source / "images").mkdir(parents=True)

@@ -1,3 +1,4 @@
+import { namesMatch, type ImportClassesInfo } from './ImportClassesDialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type FieldGeometry } from './FieldGeometryEditor';
 import { extraText } from './extraText';
@@ -208,7 +209,7 @@ export function useTrainer() {
   const [anonymizeFraction, setAnonymizeFraction] = useState(0);
   const [fieldEditorOpen, setFieldEditorOpen] = useState(false);
   const [recoExportOpen, setRecoExportOpen] = useState(false);
-  const [onnxForm, setOnnxForm] = useState<{ name: string; classNames: string; inputSize: number; license: string } | null>(null);
+  const [importClasses, setImportClasses] = useState<ImportClassesInfo | null>(null);
   const [fieldNudgeDismissed, setFieldNudgeDismissed] = useState(false);
   // Before pre-labelling: offer to set the field boundary first when there is none yet (once per session).
   const [fieldOffer, setFieldOffer] = useState<null | (() => void)>(null);
@@ -584,6 +585,14 @@ export function useTrainer() {
     else start();
   }
   /** ML labeling: folder dialog in the worker, then our dialog for area, number and classes. */
+  /** Pick a foreign model or dataset; asks which class is what unless the names are ours already. */
+  async function chooseImport(kind: ImportClassesInfo['kind'], candidates = false) {
+    try {
+      const info = { ...(await post('/api/import-classes', { kind, sport })) as unknown as ImportClassesInfo, candidates };
+      if (kind === 'dataset' && namesMatch(info)) await runML('/api/import-labels', { chosen: true, candidates, sport });
+      else setImportClasses(info);
+    } catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
+  }
   async function openMlLabeling() {
     // With images in the project the dialog opens on them; otherwise it starts with a folder of videos.
     try { setMlLabeling((await post(framesReady ? '/api/ml-labeling/info' : '/api/ml-labeling/select', { sport })) as unknown as MlLabelingInfo); }
@@ -848,14 +857,14 @@ export function useTrainer() {
     framesPerVideo, framesReady, ft, future, gesture, h, hardwareText, hintsEnabled, history, hubOpen, hubSharing,
     incompleteIds, independentCandidates, isFlaggedForReview, isWorking, jumpToPendingAuto, labelRest, labelStyle,
     language, languagePromptOpen, listedFrames, mlLabeling, mode, modelSize, modelUi, movePointer, navFrames,
-    navIndex, nextFlaggedAfter, onboardingChoiceOpen, onnxForm, openMlLabeling, pan, pendingAutoFrames, platform,
+    chooseImport, importClasses, setImportClasses, navIndex, nextFlaggedAfter, onboardingChoiceOpen, openMlLabeling, pan, pendingAutoFrames, platform,
     post, preparePreview, projectClasses, px, recoExportOpen, redo, refine, refreshStatus, rejectAutomatic,
     removableUnlabelled, removeFieldGeometry, removeFrame, removeSelected, removeUnlabelledFrames,
     revealTrainingFolder, reviewCandidate, reviewFlagLabel, reviewProposal, reviewing, rl, runML, samVotes,
     saveFieldGeometry, selectedAnnotation, selectedAnnotationID, selectedFrame, setAnonymizeFraction, setCategory,
     setConsistencyOpen, setEpochs, setExportOpen, setFieldEditorOpen, setFieldOffer, setFieldOfferSkipped,
     setFlaggedOnly, setFramesPerVideo, setHubOpen, setHubSharing, setMlLabeling, setMode, setModelSize,
-    setOnboardingChoiceOpen, setOnnxForm, setPlatform, setRecoExportOpen, setRefine, setSamVotes,
+    setOnboardingChoiceOpen, setPlatform, setRecoExportOpen, setRefine, setSamVotes,
     setSelectedAnnotationID, setSelectedFrameID, setSplitFilter, setSport, setThreshold, setTrainDialogOpen,
     setTrainFreshStart, setUseCuda, setVideoWalkthroughOpen, setWalkthroughOpen, setWalkthroughStep,
     setWhatsNewOpen, setWorker, setWorkspaceView, showFlagged, shown, simulationLabel, skipCandidate, spaceHeld,

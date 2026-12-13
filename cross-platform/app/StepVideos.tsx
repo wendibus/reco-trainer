@@ -5,7 +5,7 @@ import type { StepProps } from './StepsView';
 /** Step 1: the videos of the project with their field outline. */
 export default function StepVideos({ trainer, go }: StepProps) {
   const {
-    api, at, chooseFolder, chooseMlLabelingVideos, clampFrames, fieldFor, folderName, frames, framesPerVideo, framesReady, ft, h, isWorking, language,
+    chooseImport, api, at, chooseFolder, chooseMlLabelingVideos, clampFrames, fieldFor, folderName, frames, framesPerVideo, framesReady, ft, h, isWorking, language,
     preparePreview, runML, setFieldEditorOpen, setFramesPerVideo, setSelectedFrameID, sport, startIndependentValidation, t, videoNames,
     withFieldOffer, worker, workerOnline, x,
   } = trainer;
@@ -28,7 +28,7 @@ export default function StepVideos({ trainer, go }: StepProps) {
     {folderName && count}
     <div className="steps-actions">
       <button data-hint={h.chooseFolder} type="button" className={folderName ? 'secondary-button' : 'primary-button'} onClick={() => void chooseFolder()} disabled={!workerOnline || isWorking}>{folderName ? s.otherFolder : s.chooseFolder}</button>
-      {folderName && <button data-hint={h.importDataset} type="button" className="secondary-button" onClick={() => void runML('/api/import-labels', { sport })} disabled={isWorking}>{s.importData}</button>}
+      {folderName && <button data-hint={h.importDataset} type="button" className="secondary-button" onClick={() => void chooseImport('dataset')} disabled={isWorking}>{s.importData}</button>}
       {folderName && <button data-hint={h.prepare} type="button" className="primary-button" onClick={() => void preparePreview()} disabled={isWorking}>{s.getImages}</button>}
     </div>
   </div>;
@@ -57,7 +57,7 @@ export default function StepVideos({ trainer, go }: StepProps) {
         {count}
         <div className="steps-actions">
           <button data-hint={h.prepare} type="button" className="secondary-button" onClick={() => void preparePreview()} disabled={!folderName || isWorking}>{t.refresh}</button>
-          <button data-hint={h.importDataset} type="button" className="secondary-button" onClick={() => void runML('/api/import-labels', { sport })} disabled={isWorking || !folderName}>{s.importData}</button>
+          <button data-hint={h.importDataset} type="button" className="secondary-button" onClick={() => void chooseImport('dataset')} disabled={isWorking || !folderName}>{s.importData}</button>
           <button data-hint={at.independentDetail} type="button" className="secondary-button" onClick={() => withFieldOffer(() => void startIndependentValidation())} disabled={isWorking}>{s.independent}</button>
         </div>
       </details>

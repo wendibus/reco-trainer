@@ -45,7 +45,10 @@
 - Words of the new interface are in `stepText.ts` (four languages). German addresses the user with "du".
 - The picture editor's shortcuts are global; `setEditorKeys(false)` keeps them off where no picture is edited.
 - Browser tests after a build (need Playwright, not part of the Python run): `tests/editor-ui.mjs`, `tests/steps-ui.mjs`.
-- Still open: class mapping when importing a model or dataset, a simple "Add videos" without the old labeling dialog.
+- Class names are ours and fixed per sport. Foreign names are only dealt with at import: `/api/import-classes` opens the picker and
+  reads them (`import-classes` in `ml_worker.py`, `onnx_info.py` for ONNX without extra packages), `ImportClassesDialog` asks, the
+  import itself takes the remembered path (`chosen`). `-` in an ONNX package's `classNames` is a class left out.
+- Still open: a simple "Add videos" without the old labeling dialog.
 
 ## Refactoring plan (clean up the two big files)
 1. Step 0 (done): `worker_base.py` holds what works without `STATE` (files, cancel, child processes, Python

@@ -21,7 +21,7 @@ try {
   const frame = (id, annotations) => ({ id, relativePath: `${id}.svg`, videoName: 'a.mp4', timestamp: 0, width: 800, height: 400, annotations });
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
-  let started = null;
+  let started = null; let imported = null;
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -30,6 +30,8 @@ try {
     if (path === '/api/annotations') { const data = route.request().postDataJSON(); state.frames.find((item) => item.id === data.frameId).annotations = data.annotations; return route.fulfill({ json: { status: state } }); }
     if (path === '/api/ml-labeling/info') return route.fulfill({ json: { folder: '', videos: [], categories: ['ball', 'player', 'referee', 'hoop'], prompts: { ball: ['basketball'] }, images: { all: 2, unlabelled: 0, candidates: 0 }, trainedClasses: ['ball'], tier: 'strong', mlReady: true, licenseAccepted: true, vlmModels: ['qwen'], maxImages: 100 } });
     if (path === '/api/ml-labeling/start') { started = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
+    if (path === '/api/import-classes') return route.fulfill({ json: { kind: 'onnx', fileName: 'hoops.onnx', inputSize: 1280, license: '', categories: ['ball', 'player', 'referee', 'hoop'], classes: [{ name: 'Basketball', suggested: 'ball' }, { name: 'Fan', suggested: null }, { name: 'shooter', suggested: null }] } });
+    if (path === '/api/import-onnx') { imported = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
     return route.fulfill({ json: {} });
   });
   await page.route('https://api.github.com/**', (route) => route.fulfill({ json: {} }));
@@ -62,6 +64,14 @@ try {
   // Shortcuts of the picture editor must not change boxes outside "All images".
   await step(0); await page.keyboard.press('Delete'); await page.keyboard.press('2'); await page.waitForTimeout(200);
   assert.equal(state.frames[0].annotations.length, 1);
+
+  // A foreign model: its names are matched with ours while importing, the rest is left out.
+  await step(3); await page.getByRole('button', { name: 'My models' }).click();
+  await page.getByRole('button', { name: 'Import ONNX model' }).click();
+  await page.getByLabel('shooter').selectOption('player');
+  await page.locator('.import-classes button[type=submit]').click();
+  for (let i = 0; i < 20 && !imported; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual([imported?.classNames, imported?.inputSize, imported?.name, imported?.chosen], ['ball,-,player', 1280, 'hoops', true]);
 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Back to the previous interface' }).click();

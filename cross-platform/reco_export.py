@@ -142,7 +142,10 @@ def filter_yolo_onnx(source: Path, target: Path, class_names: list[str], categor
         node.input[:] = [raw if name == output.name else name for name in node.input]
     table = np.full(len(class_names), -1.0, dtype=np.float32)
     for new_id, category in enumerate(categories):
-        table[class_names.index(category)] = float(new_id)
+        # Several classes of an imported model can stand for the same one of ours.
+        for index, name in enumerate(class_names):
+            if name == category:
+                table[index] = float(new_id)
     initializers = {
         "reco_starts_box": [0], "reco_ends_box": [4], "reco_starts_score": [4], "reco_ends_score": [5],
         "reco_starts_class": [5], "reco_ends_class": [6], "reco_axes": [2],

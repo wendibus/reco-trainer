@@ -10,7 +10,7 @@ export type ExtraText = {
   anonTrain: string; anonTrainHint: string; anonTrainOff: string;
   consistency: string; flagDetector: string; flagVanished: string; flagVlm: string;
   importLabels: string; importLabelsCandidates: string; importDataset: string;
-  importOnnx: string; importOnnxHelp: string; onnxName: string; onnxClasses: string; onnxClassesHint: (allowed: string) => string; onnxInputSize: string; onnxInputSizeHint: string; onnxLicense: string; onnxChooseFile: string;
+  importOnnx: string;
   editorIntro: string;
   zoomIn: string; zoomOut: string; zoomHint: string; pointLabel: (index: number) => string;
   autoFind: string; autoFinding: string; autoDone: (points: number) => string; hideAreas: string; hideDone: string; hideClear: string; hideHint: string; autoHint: string;
@@ -30,10 +30,7 @@ export const extraText: Record<ExtraLanguage, ExtraText> = {
     anonTrain: 'Anonymisierte Trainingsbilder', anonTrainHint: 'Dieser Anteil der Trainingsbilder wird mit weichgezeichneten Köpfen trainiert, wie im anonymisierten Export. So erkennt das Modell Personen auch auf solchen Bildern.', anonTrainOff: 'aus',
     consistency: 'Konsistenz prüfen', flagDetector: 'Zweiter Detektor uneinig', flagVanished: 'Spieler fehlen plötzlich', flagVlm: 'VLM: Boxen prüfen',
     importLabels: 'Labels importieren', importDataset: 'Datensatz importieren', importLabelsCandidates: 'Als Vorschläge',
-    importOnnx: 'ONNX-Modell importieren', onnxName: 'Name', onnxClasses: 'Klassen (Reihenfolge der Klassen-IDs)',
-    importOnnxHelp: 'Für YOLO-Modelle, die mit eingebautem NMS exportiert wurden (Ausgabe 1 × N × 6, z. B. Ultralytics „end2end“). Das Modell dient zum automatischen Markieren und zum Modellvergleich; trainieren lässt es sich nicht.',
-    onnxClassesHint: (allowed) => `Erlaubt: ${allowed}. Übliche Namen wie „person“ oder „sports ball“ werden zugeordnet.`,
-    onnxInputSize: 'Eingabegröße (px)', onnxInputSizeHint: 'Nur nötig, wenn das Modell keine feste quadratische Eingabe hat.', onnxLicense: 'Lizenz (optional)', onnxChooseFile: 'ONNX-Datei wählen und importieren',
+    importOnnx: 'ONNX-Modell importieren',
     autoFind: 'Automatisch finden', autoFinding: 'Suche …', autoDone: (n) => `Spielfeld gefunden (${n} Punkte). Prüfe die Ränder und ziehe Punkte bei Bedarf.`, hideAreas: 'Bereiche ausblenden', hideDone: 'Fertig', hideClear: 'Ausblendungen löschen', hideHint: 'Zieh im Bild Rechtecke über Störendes (Zuschauer, Nachbarfeld, Netze, Bank). Die Suche ignoriert sie.', autoHint: 'Sucht nur den Rand des Spielfelds, ohne Linien oder Sportart. Du kannst das Ergebnis danach per Hand anpassen.',
     editorIntro: 'Klicke der Reihe nach auf den Spielfeldrand. Läuft das Feld aus dem Bild, setze den Punkt an den Bildrand. Ziehen verschiebt einen Punkt, Doppelklick entfernt ihn.',
     zoomIn: 'Vergrößern', zoomOut: 'Verkleinern', zoomHint: 'Auch mit Strg oder ⌘ und dem Mausrad. Scrollen verschiebt das Bild.', pointLabel: (index) => `Punkt ${index}, mit Pfeiltasten verschieben, mit Entf löschen`,
@@ -51,10 +48,7 @@ export const extraText: Record<ExtraLanguage, ExtraText> = {
     anonTrain: 'Anonymized training images', anonTrainHint: 'This share of the training images is trained with blurred heads, as in the anonymized export, so the model also recognizes people on such images.', anonTrainOff: 'off',
     consistency: 'Check consistency', flagDetector: 'Second detector disagrees', flagVanished: 'Players suddenly missing', flagVlm: 'VLM: check boxes',
     importLabels: 'Import labels', importDataset: 'Import dataset', importLabelsCandidates: 'As suggestions',
-    importOnnx: 'Import ONNX model', onnxName: 'Name', onnxClasses: 'Classes (class-id order)',
-    importOnnxHelp: 'For YOLO models exported with NMS built in (output 1 × N × 6, e.g. Ultralytics “end2end”). The model is used for auto-labeling and the model comparison; it cannot be trained.',
-    onnxClassesHint: (allowed) => `Allowed: ${allowed}. Common names such as “person” or “sports ball” are mapped.`,
-    onnxInputSize: 'Input size (px)', onnxInputSizeHint: 'Only needed when the model has no fixed square input.', onnxLicense: 'License (optional)', onnxChooseFile: 'Choose ONNX file and import',
+    importOnnx: 'Import ONNX model',
     autoFind: 'Find automatically', autoFinding: 'Searching …', autoDone: (n) => `Field found (${n} points). Check the edges and drag points if needed.`, hideAreas: 'Hide areas', hideDone: 'Done', hideClear: 'Clear hidden areas', hideHint: 'Drag rectangles over anything that gets in the way (spectators, neighbouring court, nets, bench). The search ignores them.', autoHint: 'Only looks for the edge of the field, no lines and no sport. Adjust the result by hand afterwards.',
     editorIntro: 'Click along the edge of the field, in order. Where the field leaves the picture, put the point on the picture edge. Drag a point to move it, double-click to remove it.',
     zoomIn: 'Zoom in', zoomOut: 'Zoom out', zoomHint: 'Also with Ctrl or ⌘ and the mouse wheel. Scroll to move the picture.', pointLabel: (index) => `Point ${index}, arrow keys move it, Delete removes it`,
@@ -72,10 +66,7 @@ export const extraText: Record<ExtraLanguage, ExtraText> = {
     anonTrain: 'Imágenes de entrenamiento anonimizadas', anonTrainHint: 'Esta parte de las imágenes de entrenamiento se entrena con cabezas difuminadas, como en la exportación anonimizada, para que el modelo también reconozca personas en esas imágenes.', anonTrainOff: 'no',
     consistency: 'Comprobar coherencia', flagDetector: 'El segundo detector discrepa', flagVanished: 'Faltan jugadores de repente', flagVlm: 'VLM: revisar cuadros',
     importLabels: 'Importar etiquetas', importDataset: 'Importar conjunto de datos', importLabelsCandidates: 'Como sugerencias',
-    importOnnx: 'Importar modelo ONNX', onnxName: 'Nombre', onnxClasses: 'Clases (orden de ID)',
-    importOnnxHelp: 'Para modelos YOLO exportados con NMS integrado (salida 1 × N × 6, p. ej. Ultralytics «end2end»). El modelo sirve para el marcado automático y la comparación; no se puede entrenar.',
-    onnxClassesHint: (allowed) => `Permitidas: ${allowed}. Se asignan nombres habituales como «person» o «sports ball».`,
-    onnxInputSize: 'Tamaño de entrada (px)', onnxInputSizeHint: 'Solo es necesario si el modelo no tiene una entrada cuadrada fija.', onnxLicense: 'Licencia (opcional)', onnxChooseFile: 'Elegir archivo ONNX e importar',
+    importOnnx: 'Importar modelo ONNX',
     autoFind: 'Buscar automáticamente', autoFinding: 'Buscando …', autoDone: (n) => `Campo encontrado (${n} puntos). Revisa los bordes y arrastra puntos si hace falta.`, hideAreas: 'Ocultar zonas', hideDone: 'Listo', hideClear: 'Borrar zonas ocultas', hideHint: 'Arrastra rectángulos sobre lo que moleste (público, campo vecino, redes, banquillo). La búsqueda los ignora.', autoHint: 'Solo busca el borde del campo, sin líneas ni deporte. Después puedes ajustarlo a mano.',
     editorIntro: 'Haz clic en orden a lo largo del borde del campo. Si el campo sale de la imagen, coloca el punto en el borde de la imagen. Arrastra un punto para moverlo; doble clic para quitarlo.',
     zoomIn: 'Acercar', zoomOut: 'Alejar', zoomHint: 'También con Ctrl o ⌘ y la rueda del ratón. Desplázate para mover la imagen.', pointLabel: (index) => `Punto ${index}, las flechas lo mueven, Supr lo elimina`,
@@ -93,10 +84,7 @@ export const extraText: Record<ExtraLanguage, ExtraText> = {
     anonTrain: 'Images d’entraînement anonymisées', anonTrainHint: 'Cette part des images d’entraînement est entraînée avec des têtes floutées, comme dans l’export anonymisé, pour que le modèle reconnaisse aussi les personnes sur de telles images.', anonTrainOff: 'non',
     consistency: 'Vérifier la cohérence', flagDetector: 'Second détecteur en désaccord', flagVanished: 'Joueurs soudainement absents', flagVlm: 'VLM : vérifier les boîtes',
     importLabels: 'Importer des annotations', importDataset: 'Importer un jeu de données', importLabelsCandidates: 'Comme suggestions',
-    importOnnx: 'Importer un modèle ONNX', onnxName: 'Nom', onnxClasses: 'Classes (ordre des ID)',
-    importOnnxHelp: 'Pour les modèles YOLO exportés avec NMS intégré (sortie 1 × N × 6, p. ex. Ultralytics « end2end »). Le modèle sert au marquage automatique et à la comparaison ; il ne peut pas être entraîné.',
-    onnxClassesHint: (allowed) => `Autorisées : ${allowed}. Les noms courants comme « person » ou « sports ball » sont convertis.`,
-    onnxInputSize: 'Taille d’entrée (px)', onnxInputSizeHint: 'Nécessaire uniquement si le modèle n’a pas d’entrée carrée fixe.', onnxLicense: 'Licence (facultatif)', onnxChooseFile: 'Choisir le fichier ONNX et importer',
+    importOnnx: 'Importer un modèle ONNX',
     autoFind: 'Trouver automatiquement', autoFinding: 'Recherche …', autoDone: (n) => `Terrain trouvé (${n} points). Vérifiez les bords et déplacez des points si besoin.`, hideAreas: 'Masquer des zones', hideDone: 'Terminé', hideClear: 'Effacer les zones masquées', hideHint: 'Tracez des rectangles sur ce qui gêne (public, terrain voisin, filets, banc). La recherche les ignore.', autoHint: 'Ne cherche que le bord du terrain, sans lignes ni sport. Ajustez ensuite à la main.',
     editorIntro: 'Cliquez dans l’ordre le long du bord du terrain. Si le terrain sort de l’image, placez le point sur le bord de l’image. Faites glisser un point pour le déplacer, double-cliquez pour le supprimer.',
     zoomIn: 'Zoom avant', zoomOut: 'Zoom arrière', zoomHint: 'Aussi avec Ctrl ou ⌘ et la molette. Faites défiler pour déplacer l’image.', pointLabel: (index) => `Point ${index}, les flèches le déplacent, Suppr le supprime`,

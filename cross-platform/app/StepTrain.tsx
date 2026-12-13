@@ -13,7 +13,7 @@ import { categoryColor } from './useTrainer';
 export default function StepTrain({ trainer, go }: StepProps) {
   const {
     activeModel, advanced, anonymizeFraction, api, categoryName, changeAdvanced, createPackage, folderName, framesReady, h, hardwareText, isWorking,
-    language, runML, setAnonymizeFraction, setOnnxForm, setRecoExportOpen, setThreshold, setTrainDialogOpen, setWorkspaceView, stats, t, trainedModel, worker, workspaceView, x,
+    language, runML, setAnonymizeFraction, chooseImport, setRecoExportOpen, setThreshold, setTrainDialogOpen, setWorkspaceView, stats, t, trainedModel, worker, workspaceView, x,
   } = trainer;
   const s = stepText[language];
   const [models, setModels] = useState(false);
@@ -33,7 +33,7 @@ export default function StepTrain({ trainer, go }: StepProps) {
     <div className="steps-actions start">
       <button data-hint={h.viewBenchmark} type="button" className="secondary-button" onClick={() => setWorkspaceView('benchmark')}>{s.compare}</button>
       <button data-hint={h.importModel} type="button" className="secondary-button" onClick={() => void runML('/api/import-model')} disabled={isWorking || !folderName}>{t.importModel}</button>
-      <button data-hint={h.importOnnx} type="button" className="secondary-button" onClick={() => setOnnxForm({ name: '', classNames: '', inputSize: 640, license: '' })} disabled={isWorking || !framesReady}>{x.importOnnx}</button>
+      <button data-hint={h.importOnnx} type="button" className="secondary-button" onClick={() => void chooseImport('onnx')} disabled={isWorking || !framesReady}>{x.importOnnx}</button>
       <button data-hint={recoExportText[language].buttonHint} type="button" className="secondary-button" onClick={() => setRecoExportOpen(true)} disabled={isWorking || !worker?.mlReady}>{recoExportText[language].button}</button>
       <button data-hint={h.onnx} type="button" className="secondary-button" onClick={() => void runML('/api/export-onnx')} disabled={isWorking || !trainedModel}>{x.onnx}</button>
       {(!worker?.platform || worker.platform === 'Darwin') && <button data-hint={h.coreml} type="button" className="secondary-button" onClick={() => void runML('/api/export-coreml')} disabled={isWorking || !trainedModel}>{x.coreml}</button>}

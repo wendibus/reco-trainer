@@ -291,7 +291,7 @@ select { height:34px; padding:0 9px; border:1px solid #cbd3df; border-radius:7px
 .model-library { margin-top:9px; padding:9px; border:1px solid #d8e0ea; border-radius:9px; background:#f8fafc; }
 .model-library > strong { display:block; margin-bottom:7px; color:#34445b; font-size:9px; }
 .model-library-list { max-height:150px; display:flex; flex-direction:column; gap:6px; overflow:auto; }
-.model-library article { display:grid; grid-template-columns:minmax(150px,1fr) auto auto auto auto; gap:6px; align-items:center; padding:7px; border-radius:7px; background:#fff; font-size:7px; }
+.model-library article { display:grid; grid-template-columns:minmax(150px,1fr) repeat(5,auto); gap:6px; align-items:center; padding:7px; border-radius:7px; background:#fff; font-size:7px; }
 .model-library article.active { outline:1px solid #57a785; background:#effaf5; }
 .model-library article b,.model-library article small,.model-library article code { display:block; max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .model-library article small,.model-library article code { margin-top:2px; color:#7b8798; font-size:6px; }
@@ -671,3 +671,17 @@ button:disabled[data-hint] { pointer-events:none; }
 .field-workspace .field-editor-remove.armed { background:var(--sys-red); border-color:var(--sys-red); color:#fff; }
 /* The switch to the new interface makes the header of the classic one wider. */
 @media (max-width:1600px) { .header-actions { flex-wrap:wrap; justify-content:flex-end; gap:4px 10px; } }
+/* Which class is what when importing a foreign model or dataset. */
+.import-classes { max-height:calc(100vh - 48px); overflow:auto; }
+.import-classes-list { max-height:46vh; overflow:auto; }
+.import-classes-list ul { list-style:none; margin:0; padding:0; }
+.import-classes-list li, .import-classes-head { display:grid; grid-template-columns:minmax(0,1fr) 20px minmax(0,1fr); align-items:center; gap:10px; padding:7px 2px; }
+.import-classes-head { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:40px; font-size:12px; opacity:.7; }
+.import-classes-list li { border-top:1px solid rgba(128,128,128,.22); font-size:14px; }
+.import-classes-list li > span { overflow-wrap:anywhere; font-weight:600; }
+.import-classes-list li small { display:block; font-weight:400; }
+.import-classes-list li i { display:grid; place-items:center; }
+.import-classes-list li.left-out > span { opacity:.55; }
+.import-classes-list select { width:100%; min-height:34px; padding:5px 8px; border:1px solid rgba(128,128,128,.45); border-radius:7px; font:inherit; background:transparent; color:inherit; }
+.import-classes summary { cursor:pointer; padding:8px 2px; font-size:13px; }
+.import-classes details > label { margin-top:8px; }

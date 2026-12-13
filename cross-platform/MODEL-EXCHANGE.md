@@ -26,9 +26,9 @@ The **Import model** button opens a native file picker. The selected package nev
 
 ## ONNX detector packages (0.18)
 
-Besides RF-DETR checkpoints, a `.recomodel` can carry one exported **YOLO ONNX detector** with NMS built in (output `1 x N x 6`: `x1, y1, x2, y2, confidence, class id`, for example an Ultralytics `end2end` export). Such a package has `"format": "onnx-yolo"` in its manifest, plus `classNames` (Reco class names in class-id order) and `inputSize` (square input in pixels). It is used for **automatic labeling and the benchmark only**; it cannot be trained or fine-tuned, and it cannot be combined into a combined model. It works with either RF-DETR size selected.
+Besides RF-DETR checkpoints, a `.recomodel` can carry one exported **YOLO ONNX detector** with NMS built in (output `1 x N x 6`: `x1, y1, x2, y2, confidence, class id`, for example an Ultralytics `end2end` export). Such a package has `"format": "onnx-yolo"` in its manifest, plus `classNames` (Reco class names in class-id order, `-` for a class that is left out) and `inputSize` (square input in pixels). It is used for **automatic labeling and the benchmark only**; it cannot be trained or fine-tuned, and it cannot be combined into a combined model. It works with either RF-DETR size selected.
 
-The easiest way: choose **Import model** and pick the `.onnx` file directly (Mac app), or use **Import ONNX model** (web UI). Reco Trainer asks for the classes in class-id order (common names such as `person` or `sports ball` are mapped), builds the package for the project's sport, keeps it in `.reco-training/inbox/` and installs it.
+The easiest way: choose **Import model** and pick the `.onnx` file directly (Mac app), or use **Import ONNX model** (web UI). Reco Trainer reads the class names from the file, suggests which of its own classes each one is (`person` is a player) and lets you change that or leave a class out. If the file holds no names, you set them in class-id order. It then builds the package for the project's sport, keeps it in `.reco-training/inbox/` and installs it.
 
 Or create one on the command line:
 

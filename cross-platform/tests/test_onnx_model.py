@@ -82,6 +82,9 @@ class OnnxYoloModelTests(unittest.TestCase):
             self.assertEqual(list(detections.data["class_name"]), ["player", "referee"])
             self.assertTrue(all(0 <= value <= 200 for box in detections.xyxy for value in box[::2]))
 
+            [kept] = ml_worker.OnnxYoloModel(weights, ["player", "ball", "-"], 64).predict([str(image)], threshold=0.25)
+            self.assertEqual((list(kept.data["class_name"]), len(kept.xyxy), len(kept.confidence)), (["player"], 1, 1))
+
     def test_model_without_built_in_nms_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             weights = Path(temporary) / "raw.onnx"
@@ -233,6 +236,16 @@ class InstallOnnxTests(unittest.TestCase):
         with zipfile.ZipFile(package) as archive:
             self.assertEqual(sorted(archive.namelist()), ["manifest.json", "weights/Soccer-YOLO.onnx"])
         self.assertTrue((self.project / "models" / "library" / "Soccer-YOLO" / "weights" / "Soccer-YOLO.onnx").is_file())
+
+    def test_classes_left_out_keep_their_place_but_are_not_listed(self):
+        manifest = self.install(class_names="player,-,ball,player")["manifest"]
+        self.assertEqual(manifest["classNames"], ["player", "-", "ball", "player"])
+        self.assertEqual(manifest["classes"], ["ball", "player"])
+        self.assertNotIn("-,", manifest["description"])
+
+    def test_at_least_one_class_has_to_be_used(self):
+        with self.assertRaises(SystemExit):
+            self.install(class_names="-,-")
 
     def test_rejects_classes_the_sport_does_not_have(self):
         with self.assertRaises(SystemExit) as raised:

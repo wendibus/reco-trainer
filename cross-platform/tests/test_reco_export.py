@@ -127,6 +127,14 @@ class YoloFilterTests(unittest.TestCase):
             self.assertEqual(names["names"], "{0: 'ball', 1: 'person'}")
             self.assertEqual(names["imgsz"], "[64, 64]")
 
+    def test_several_classes_of_an_import_can_be_the_same_one_of_ours(self):
+        rows = [[1, 2, 3, 4, 0.9, 0], [5, 6, 7, 8, 0.8, 1], [9, 9, 9, 9, 0.7, 2], [1, 1, 2, 2, 0.6, 3]]
+        with tempfile.TemporaryDirectory() as temp:
+            source, target = self.yolo_file(Path(temp), rows), Path(temp) / "reco.onnx"
+            reco_export.filter_yolo_onnx(source, target, ["player", "-", "ball", "player"], ["ball", "player"])
+            output = onnxruntime.InferenceSession(str(target), providers=["CPUExecutionProvider"]).run(None, {"images": np.zeros((1, 3, 64, 64), dtype=np.float32)})[0][0]
+            self.assertEqual([(round(float(row[4]), 2), float(row[5])) for row in output], [(0.9, 1.0), (0.0, 0.0), (0.7, 0.0), (0.6, 1.0)])
+
     def test_refuses_a_file_without_the_reco_layout(self):
         with tempfile.TemporaryDirectory() as temp:
             graph = helper.make_graph([helper.make_node("Identity", ["images"], ["boxes"])], "other",

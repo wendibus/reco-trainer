@@ -574,6 +574,35 @@ def select_folder() -> Path:
     return selected
 
 
+# What the user picked for the import that is being asked about. The path stays here and never
+# comes from the browser.
+IMPORT_SOURCE: dict[str, Path] = {}
+
+
+def choose_import(payload: dict) -> dict:
+    """Let the user pick a foreign model or dataset and tell which classes it has."""
+    if STATE.project_root is None:
+        raise RuntimeError(localized("Zuerst einen Arbeitsordner auswählen.", "Select a working folder first.", "Primero selecciona una carpeta de trabajo.", "Sélectionnez d’abord un dossier de travail."))
+    if JOBS.has_pending():
+        raise RuntimeError(localized("Bitte warten, bis die laufenden Vorgänge beendet sind.", "Please wait until the running operations have finished.", "Espera a que terminen las operaciones en curso.", "Veuillez attendre la fin des opérations en cours."))
+    kind = "onnx" if payload.get("kind") == "onnx" else "dataset"
+    sport = str((load_project(STATE.project_root) or {}).get("sport") or payload.get("sport") or "")
+    if sport not in SPORT_CATEGORIES:
+        raise RuntimeError(localized("Unbekannte Sportart.", "Unknown sport.", "Deporte desconocido.", "Sport inconnu."))
+    IMPORT_SOURCE.clear()
+    source = select_model_package(".onnx") if kind == "onnx" else choose_video_folder(labels=True)
+    info = run_json([system_python(), str(find_ml_worker()), "import-classes", "--source", str(source), "--sport", sport, "--language", STATE.language])
+    IMPORT_SOURCE[kind] = source
+    return {"kind": kind, "fileName": source.name, **info}
+
+
+def take_import_source(kind: str) -> Path:
+    source = IMPORT_SOURCE.pop(kind, None)
+    if source is None:
+        raise RuntimeError(localized("Bitte die Datei noch einmal auswählen.", "Please choose the file again.", "Vuelve a elegir el archivo.", "Veuillez choisir à nouveau le fichier."))
+    return source
+
+
 def select_model_package(suffix: str = ".recomodel") -> Path:
     """Native file picker for a .recomodel package, or with suffix=".onnx" for a
     YOLO ONNX export that "Import ONNX model" wraps into a package."""
@@ -2086,6 +2115,8 @@ def ml_action(action: str, payload: dict) -> None:
                 # Standard library only - the system Python is enough, no ML environment needed.
                 executable = system_python()
                 args = ["import-labels", "--project", str(root), "--source", str(source), "--format", "auto", "--language", language]
+                if isinstance(payload.get("classChoice"), dict):
+                    args += ["--class-choice", json.dumps(payload["classChoice"], ensure_ascii=False)]
                 if payload.get("candidates"):
                     args.append("--candidates")
             elif action == "hub-install":
@@ -3068,16 +3099,18 @@ class Handler(BaseHTTPRequestHandler):
                 package_file = select_model_package()
                 job = JOBS.submit("import-model", ml_action, "import-model", {**payload, "file": str(package_file)})
                 self.json_response({"ok": True, "fileName": package_file.name, "job": job})
+            elif self.path == "/api/import-classes":
+                self.json_response({"ok": True, **choose_import(payload)})
             elif self.path == "/api/import-onnx":
                 if not str(payload.get("classNames", "")).strip():
                     raise RuntimeError(localized("Bitte die Klassen des Modells angeben.", "Please enter the model's classes.", "Indica las clases del modelo.", "Veuillez indiquer les classes du modèle."))
-                onnx_file = select_model_package(".onnx")
+                onnx_file = take_import_source("onnx") if payload.get("chosen") else select_model_package(".onnx")
                 job = JOBS.submit("import-onnx", ml_action, "import-onnx", {**payload, "file": str(onnx_file)})
                 self.json_response({"ok": True, "fileName": onnx_file.name, "job": job})
             elif self.path == "/api/import-labels":
                 if STATE.selected_folder is None or STATE.project_root is None:
                     raise RuntimeError(localized("Zuerst einen Arbeitsordner auswählen.", "Select a working folder first.", "Primero selecciona una carpeta de trabajo.", "Sélectionnez d’abord un dossier de travail."))
-                label_folder = choose_video_folder(labels=True)
+                label_folder = take_import_source("dataset") if payload.get("chosen") else choose_video_folder(labels=True)
                 # A dataset can be the first thing in a working folder: the project starts with it.
                 if not (STATE.project_root / "project.json").is_file():
                     start_empty_project(STATE.selected_folder, STATE.project_root, str(payload.get("sport", "")))
