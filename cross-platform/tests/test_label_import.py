@@ -5,8 +5,11 @@ import contextlib
 import importlib.util
 import io
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from PIL import Image
@@ -407,6 +410,49 @@ class RefreshKeepsFramesOfMissingVideosTests(unittest.TestCase):
             self.assertEqual(sorted(frame["id"] for frame in kept), ["a1", "g1"])
             self.assertEqual(kept[[frame["id"] for frame in kept].index("g1")]["annotations"], [{"category": "ball"}])
             self.assertTrue((new_frames / "gone-000001.jpg").is_file())
+
+    def test_worked_on_images_of_a_video_extracted_again_are_kept(self):
+        local_worker = load_module("label_import_local_worker_again", ROOT / "local_worker.py")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "project"
+            (root / "frames").mkdir(parents=True)
+            extra = {"boxes": {"annotations": [{"category": "ball"}]}, "empty": {"emptyConfirmed": True}, "test": {"heldOut": True}, "queue": {"reviewStatus": "candidate"}, "untouched": {}}
+            for name in extra:
+                (root / "frames" / f"{name}.jpg").write_bytes(b"x")
+            project = {"frames": [{"id": name, "relativePath": f"frames/{name}.jpg", "videoID": "here", "annotations": [], **fields} for name, fields in extra.items()]}
+            new_frames = Path(temporary) / "frames.next"
+            new_frames.mkdir()
+            kept = local_worker.carry_over_frames(root, project, new_frames, "basketball", {"here"}, {"queue"})
+            self.assertEqual([frame["id"] for frame in kept], ["boxes", "empty", "test"])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg is not installed")
+    def test_another_number_of_images_moves_no_box_and_keeps_the_field(self):
+        local_worker = load_module("label_import_local_worker_count", ROOT / "local_worker.py")
+        before = {name: getattr(local_worker.STATE, name) for name in ("selected_folder", "project_root", "project", "operation", "busy", "error", "message", "progress")}
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                folder, root = Path(temporary), Path(temporary) / ".reco-training"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=20", "-pix_fmt", "yuv420p", str(folder / "a.mp4")], check=True)
+                local_worker.STATE.update(selected_folder=folder, project_root=root, project=None, error=None)
+                local_worker.extract_project("basketball", 10)
+                project = ml_worker.load_json(root / "project.json")
+                labelled = project["frames"][5]
+                labelled["annotations"] = [{"id": "box", "category": "ball", "x": 1, "y": 1, "width": 9, "height": 9}]
+                picture = (root / labelled["relativePath"]).read_bytes()
+                project.update(fieldGeometries={"a.mp4": {"corners": [[0, 0], [1, 0], [1, 1]]}}, videoRoles={labelled["videoID"]: "train"})
+                ml_worker.atomic_json(root / "project.json", project)
+                for count in (20, 10, 10):
+                    local_worker.extract_project("basketball", count)
+                    self.assertIsNone(local_worker.STATE.error)
+                    after = ml_worker.load_json(root / "project.json")
+                    [kept] = [frame for frame in after["frames"] if frame["annotations"]]
+                    self.assertEqual((kept["timestamp"], (root / kept["relativePath"]).read_bytes()), (labelled["timestamp"], picture))
+                    self.assertEqual(len(after["frames"]), count)
+                    self.assertEqual(len({frame["id"] for frame in after["frames"]}), count)
+                    self.assertTrue(all((root / frame["relativePath"]).is_file() for frame in after["frames"]))
+                    self.assertEqual((after["fieldGeometries"], after["videoRoles"]), (project["fieldGeometries"], project["videoRoles"]))
+        finally:
+            local_worker.STATE.update(**before)
 
     def test_a_video_prepared_with_the_same_count_is_reused(self):
         local_worker = load_module("label_import_local_worker_reuse", ROOT / "local_worker.py")

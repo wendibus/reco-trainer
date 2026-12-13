@@ -777,15 +777,23 @@ def link_or_copy(source: Path, target: Path) -> None:
         shutil.copy2(source, target)
 
 
-def carry_over_frames(root: Path, existing_project: dict | None, frames_dir: Path, sport: str, rebuilt_video_ids: set[str]) -> list[dict]:
+def worth_keeping(frame: dict) -> bool:
+    """Somebody worked on this image, or it has a job of its own (independent test, review queue)."""
+    return bool(frame.get("annotations") or frame.get("emptyConfirmed") or frame.get("heldOut") or frame.get("reviewStatus"))
+
+
+def carry_over_frames(root: Path, existing_project: dict | None, frames_dir: Path, sport: str, rebuilt_video_ids: set[str], taken_ids: set[str] | None = None) -> list[dict]:
     """Keep every earlier frame that this run does not extract again: imported images, frames
     added with "Extend dataset" or the independent test, and frames of videos that are no longer
-    in the working folder. Once extracted, the images and their boxes no longer need the video
+    in the working folder. Of a video extracted again (another number of images) the images
+    somebody worked on stay, next to the new ones. Once extracted, the images and their boxes no longer need the video
     (a tester moved the videos to an external drive and lost a few hundred labelled images)."""
     frames_root = (root / "frames").resolve()
     kept: list[dict] = []
     for frame in (existing_project or {}).get("frames", []):
-        if str(frame.get("videoID", "")) in rebuilt_video_ids:
+        if str(frame.get("id")) in (taken_ids or set()):
+            continue
+        if str(frame.get("videoID", "")) in rebuilt_video_ids and not worth_keeping(frame):
             continue
         source = (root / str(frame.get("relativePath", ""))).resolve()
         if frames_root not in source.parents or not source.is_file():
@@ -904,30 +912,43 @@ def extract_project(sport: str, requested_frames_per_video: int = DEFAULT_FRAMES
                         detail={"phase": "extract", "videoIndex": video_index, "videoCount": len(infos), "videoName": video.name, "framesDone": done_before + written, "framesTarget": frames_target, "startedAt": started},
                     )
 
+                # Images this project already has of the video: the ones worked on stay (carry_over_frames),
+                # under their own names. Boxes belong to a moment, never to the n-th image.
+                earlier = [frame for frame in (existing_project or {}).get("frames", []) if str(frame.get("videoID")) == video_id]
+                on_disk = [frame for frame in earlier if worth_keeping(frame) and (root / str(frame.get("relativePath", ""))).is_file()]
+                lost = [frame for frame in earlier if frame.get("annotations") and frame not in on_disk]
+                extraction = f"{video_id}-{uuid.uuid4().hex[:6]}" if earlier else video_id
                 generated, rate, output_width, output_height = extract_frames_for_video(
-                    video, duration, width, height, target, temporary_frames, video_id,
+                    video, duration, width, height, target, temporary_frames, extraction,
                     ffmpeg, apple_extractor,
                     localized("Frame-Extraktion fehlgeschlagen", "Frame extraction failed", "La extracción de fotogramas falló", "L’extraction des images a échoué"),
                     on_frames=report,
                 )
                 rebuilt_video_ids.add(video_id)
                 for index, image_path in enumerate(generated, start=1):
-                    frame_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{video_id}:{index}"))
+                    timestamp = min((index - 1) / rate, duration)
+                    if any(abs(float(frame.get("timestamp") or 0) - timestamp) < 0.4 / rate for frame in on_disk if not frame.get("heldOut")):
+                        image_path.unlink(missing_ok=True)  # this moment is already there, with boxes
+                        continue
+                    restored = next((frame for frame in lost if abs(float(frame.get("timestamp") or 0) - timestamp) < 0.05), {})
+                    frame_id = str(restored.get("id") or uuid.uuid5(uuid.NAMESPACE_URL, f"{extraction}:{index}"))
                     frames.append({
                         "id": frame_id,
                         "relativePath": f"frames/{image_path.name}",
                         "videoID": video_id,
                         "videoName": video.name,
-                        "timestamp": min((index - 1) / rate, duration),
+                        "timestamp": timestamp,
                         "width": output_width,
                         "height": output_height,
                         "annotations": existing_annotations.get(frame_id, []),
                     })
                 completed += duration
                 STATE.update(progress=min(completed / total_duration, 0.98))
-            carried = carry_over_frames(root, existing_project, temporary_frames, sport, rebuilt_video_ids)
-            missing_videos = {str(frame.get("videoID")) for frame in carried if not str(frame.get("videoID", "")).startswith("import-") and not frame.get("heldOut") and not str(frame.get("relativePath", "")).startswith("frames/al-")}
+            carried = carry_over_frames(root, existing_project, temporary_frames, sport, rebuilt_video_ids, {str(frame["id"]) for frame in frames})
+            missing_videos = {str(frame.get("videoID")) for frame in carried if str(frame.get("videoID")) not in rebuilt_video_ids and not str(frame.get("videoID", "")).startswith("import-") and not frame.get("heldOut") and not str(frame.get("relativePath", "")).startswith("frames/al-")}
             frames.extend(carried)
+            order = {video_id: position for position, video_id in enumerate(dict.fromkeys(str(frame.get("videoID")) for frame in frames))}
+            frames.sort(key=lambda frame: (order[str(frame.get("videoID"))], float(frame.get("timestamp") or 0)))
             root.mkdir(parents=True, exist_ok=True)
             frames_dir = root / "frames"
             previous = root / "frames.previous"
@@ -938,7 +959,9 @@ def extract_project(sport: str, requested_frames_per_video: int = DEFAULT_FRAMES
             for directory in ("dataset", "runs", "exports"):
                 (root / directory).mkdir(parents=True, exist_ok=True)
             now = utc_now()
+            # Everything else the project knows (field outlines, video roles, trainings) stays.
             project = {
+                **(existing_project or {}),
                 "schemaVersion": 2,
                 "name": folder.name,
                 "sport": sport,
@@ -948,12 +971,6 @@ def extract_project(sport: str, requested_frames_per_video: int = DEFAULT_FRAMES
                 "framesPerVideo": count_per_video,
                 "frames": frames,
             }
-            if existing_project and existing_project.get("lastTraining"):
-                project["lastTraining"] = existing_project["lastTraining"]
-            if existing_project and existing_project.get("videoRoles"):
-                project["videoRoles"] = existing_project["videoRoles"]
-            if existing_project and existing_project.get("trainingHistory"):
-                project["trainingHistory"] = existing_project["trainingHistory"]
             atomic_json(root / "project.json", project)
             created = localized(
                 f"{len(frames)} echte Frames lokal erstellt.", f"{len(frames)} real frames created locally.",
