@@ -54,6 +54,9 @@ TILE_SIZE = 1008
 TILE_OVERLAP = 0.25
 TILE_SLACK = 1.15  # a side only this much longer than a tile is not split into two nearly equal ones
 TILE_ABOVE = 1400
+# The project's own detector works on about 500 pixels, so labeling gives it smaller tiles. Measured on a
+# 3840x1040 match: ball AP50 0.79 instead of 0.60 with the tiles above, for about twice the time.
+DETECTOR_TILE = 672
 SMALL_CATEGORIES = {"ball", "puck"}
 PERSON_CATEGORIES = {"player", "goalkeeper", "referee"}
 CLASS_NMS = 0.6

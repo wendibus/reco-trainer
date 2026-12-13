@@ -2297,6 +2297,38 @@ def referees_by_clothing(path: Path, boxes: list[dict[str, Any]], matches: Calla
     return len(found)
 
 
+def detect_in_tiles(model: Any, image: Any, names_to_category: dict[str, str], thresholds: dict[str, float], folder: Path, whole: Path | None = None) -> list[tuple[tuple[float, float, float, float], float, str]]:
+    """Detections of the classes in `thresholds` as [(corners, score, class)]. The detector shrinks every image
+    to a few hundred pixels: on a wide one a ball is gone then, so it also looks at tiles. whole: a file that
+    already holds the image."""
+    import sam3_labeler
+
+    width, height = image.size
+    seen: dict[str, list[tuple[tuple[float, float, float, float], float]]] = {}
+    tiles = sam3_labeler.tiles(width, height, sam3_labeler.DETECTOR_TILE) if max(width, height) > sam3_labeler.TILE_ABOVE else []
+    for window in [None, *tiles]:
+        left, top = window[:2] if window else (0, 0)
+        path = whole
+        if window or path is None:
+            path = folder / "region.jpg"
+            (image.crop(window) if window else image).save(path, quality=95)
+        detections = normalize_detection_batch(model.predict([str(path)], threshold=min(thresholds.values())), 1)[0]
+        names = detections.data.get("class_name") if hasattr(detections, "data") else None
+        for position, corners in enumerate(detections.xyxy):
+            if names is not None:
+                name = str(names[position])
+            else:
+                name = {0: "person", 32: "sports ball"}.get(int(detections.class_id[position]), "")
+            category, score = names_to_category.get(name), float(detections.confidence[position])
+            if category not in thresholds or score < thresholds[category]:
+                continue
+            x1, y1, x2, y2 = (float(value) for value in corners)
+            box = (x1 + left, y1 + top, x2 + left, y2 + top)
+            if not window or not sam3_labeler.touches_inner_edge(box, window, width, height):
+                seen.setdefault(category, []).append((box, score))
+    return sam3_labeler.merge_detections(seen)
+
+
 def ml_label_detect(args: argparse.Namespace) -> None:
     """The project's own detector as a labeling method of a run: alone, or as the second vote next to
     SAM 3 (see label_vote.py). Boxes both find are settled; the others are marked as disputed."""
@@ -2344,31 +2376,7 @@ def ml_label_detect(args: argparse.Namespace) -> None:
             names_to_category = detection_category_map(wanted)
             for index, frame in enumerate(frames, start=1):
                 region = sam3_labeler.Region(project_root, frame)
-                width, height = region.image.size
-                seen: dict[str, list[tuple[tuple[float, float, float, float], float]]] = {}
-                # The detector shrinks every image to a few hundred pixels: on a wide one a ball is gone
-                # then. So it also looks at the same tiles as SAM 3.
-                for window in [None, *(sam3_labeler.tiles(width, height) if max(width, height) > sam3_labeler.TILE_ABOVE else [])]:
-                    left, top = window[:2] if window else (0, 0)
-                    path = region.path
-                    if window or not region.whole:
-                        path = Path(temporary) / "region.jpg"
-                        (region.image.crop(window) if window else region.image).save(path, quality=95)
-                    detections = normalize_detection_batch(model.predict([str(path)], threshold=min(thresholds[name] for name in wanted)), 1)[0]
-                    names = detections.data.get("class_name") if hasattr(detections, "data") else None
-                    for position, corners in enumerate(detections.xyxy):
-                        if names is not None:
-                            name = str(names[position])
-                        else:
-                            name = {0: "person", 32: "sports ball"}.get(int(detections.class_id[position]), "")
-                        category, score = names_to_category.get(name), float(detections.confidence[position])
-                        if category not in wanted or score < thresholds[category]:
-                            continue
-                        x1, y1, x2, y2 = (float(value) for value in corners)
-                        box = (x1 + left, y1 + top, x2 + left, y2 + top)
-                        if not window or not sam3_labeler.touches_inner_edge(box, window, width, height):
-                            seen.setdefault(category, []).append((box, score))
-                found[frame["id"]] += sam3_labeler.merge_detections(seen)
+                found[frame["id"]] += detect_in_tiles(model, region.image, names_to_category, {name: thresholds[name] for name in wanted}, Path(temporary), region.path if region.whole else None)
                 print(f"RECO_PROGRESS {number * len(frames) + index} {steps}", flush=True)
             del model
 
@@ -3458,6 +3466,24 @@ def dataset_annotation_count(dataset_root: Path, split: str) -> int:
         return 0
 
 
+def add_training_tiles(dataset_root: Path, args: argparse.Namespace) -> bool:
+    """Wide pictures also train in parts (training_tiles.py). True when there were any."""
+    if getattr(args, "no_tiles", False):
+        return False
+    import training_tiles
+    added = training_tiles.add_tiles(dataset_root)
+    if not added.get("train"):
+        return False
+    emit(localized(
+        args.language,
+        f"Breite Bilder trainieren zusätzlich in Ausschnitten, damit kleine Bälle groß genug sind: {added['train']} Ausschnitte.",
+        f"Wide images also train in parts, so that small balls are large enough: {added['train']} parts.",
+        f"Las imágenes anchas también se entrenan por partes para que los balones pequeños tengan tamaño suficiente: {added['train']} partes.",
+        f"Les images larges s’entraînent aussi par parties pour que les petits ballons soient assez grands : {added['train']} parties.",
+    ))
+    return True
+
+
 def train(args: argparse.Namespace) -> None:
     project_root = Path(args.project).resolve()
     document = require_project(project_root, args.language)
@@ -3471,6 +3497,7 @@ def train(args: argparse.Namespace) -> None:
     training_categories = list(dict.fromkeys(args.category)) if getattr(args, "category", None) else None
     stage(1, 3, localized(args.language, "Datensatz vorbereiten", "Prepare dataset", "Preparar el conjunto de datos", "Préparer le jeu de données"))
     dataset_root = build_dataset(project_root, args.language, categories=training_categories, anonymize_fraction=float(getattr(args, "anonymize_fraction", 0.0) or 0.0))
+    tiled = add_training_tiles(dataset_root, args)
     if training_categories is not None:
         emit(localized(
             args.language,
@@ -3718,6 +3745,7 @@ def train(args: argparse.Namespace) -> None:
         "epochsRequested": args.epochs,
         "epochsCompleted": last_epoch + 1 if last_epoch is not None else None,
         "autoEpochs": auto_epochs,
+        "tiled": tiled,
         "frameCount": len(refreshed_frames),
         "annotatedFrames": sum(bool(frame.get("annotations")) for frame in refreshed_frames),
         "annotationCount": len(all_annotations),
@@ -3756,6 +3784,43 @@ def train(args: argparse.Namespace) -> None:
     ))
 
 
+def trained_in_tiles(manifest: dict[str, Any] | None) -> bool:
+    return bool(((manifest or {}).get("trainingSummary") or {}).get("tiled"))
+
+
+def scores_on_own_images(project_root: Path, manifests: list[dict[str, Any]], language: str) -> list[float] | None:
+    """mAP50 of several library models on the same images of this project, looking at them as labeling does.
+    Only the validation and test images: no model of this project trained on them. None when it cannot be measured."""
+    from PIL import Image
+    try:
+        document = require_project(project_root, language)
+        splits, _ = split_frames([frame for frame in document.get("frames", []) if trains_on(frame)], language, document.get("videoRoles"))
+        frames = [frame for name in ("valid", "test") for frame in splits.get(name, []) if frame.get("annotations")]
+        classes = sorted({str(item) for item in manifests[0].get("classes", [])} & {str(box["category"]) for frame in frames for box in frame["annotations"]})
+        if not classes or any(manifest.get("ensemble") for manifest in manifests):
+            return None
+        scores = []
+        with tempfile.TemporaryDirectory(prefix="reco-measure-") as temporary:
+            for number, manifest in enumerate(manifests, start=1):
+                model = simulation_package_model(project_root, str(manifest["packageID"]), classes[0], language)[0]
+                names = detection_category_map(classes)
+                predictions = []
+                for index, frame in enumerate(frames, start=1):
+                    with Image.open(project_root / str(frame["relativePath"])) as opened:
+                        image = opened.convert("RGB")
+                    predictions += [
+                        {"frameID": str(frame["id"]), "category": category, "confidence": score, "box": list(box)}
+                        for box, score, category in detect_in_tiles(model, image, names, dict.fromkeys(classes, 0.02), Path(temporary))
+                    ]
+                    emit(localized(language, f"Modelle fair vergleichen ({number}/{len(manifests)}): {index}/{len(frames)}", f"Comparing the models fairly ({number}/{len(manifests)}): {index}/{len(frames)}"))
+                scores.append(float(evaluate_predictions(frames, predictions, classes)["mAP50"]))
+                del model
+        return scores
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - the training is done; only the comparison is missing
+        emit(localized(language, f"Der Vergleich der Modelle auf eigenen Bildern ist fehlgeschlagen: {error}", f"Comparing the models on your own images failed: {error}"))
+        return None
+
+
 def promote_if_better(project_root: Path, manifest_path: Path, manifest: dict[str, Any], language: str) -> None:
     """Activate a freshly trained library model when it beats the active one on the same classes."""
     active_path = project_root / "models" / "active.json"
@@ -3778,6 +3843,10 @@ def promote_if_better(project_root: Path, manifest_path: Path, manifest: dict[st
         {str(item) for item in manifest.get("classes", [])}
         == {str(item) for item in current_manifest.get("classes", [])}
     )
+    if comparable and current_manifest is not None and trained_in_tiles(manifest) != trained_in_tiles(current_manifest):
+        # With parts of wide images the stored scores come from other test pictures: measure both anew.
+        measured = scores_on_own_images(project_root, [manifest, current_manifest], language)
+        new_score, current_score = measured if measured else (None, None)
     promote = current_manifest is None or (
         comparable and new_score is not None and (current_score is None or new_score > current_score)
     )
@@ -3858,6 +3927,7 @@ def train_yolo(args: argparse.Namespace, project_root: Path, document: dict[str,
     training_categories = list(dict.fromkeys(args.category)) if getattr(args, "category", None) else None
     stage(1, 3, localized(args.language, "Datensatz vorbereiten", "Prepare dataset", "Preparar el conjunto de datos", "Préparer le jeu de données"))
     dataset_root = build_dataset(project_root, args.language, categories=training_categories, anonymize_fraction=float(getattr(args, "anonymize_fraction", 0.0) or 0.0))
+    tiled = add_training_tiles(dataset_root, args)
     try:
         data_yaml, class_names = yolo_training.coco_to_yolo(dataset_root, dataset_root.parent / "dataset-yolo")
     except ValueError as error:
@@ -3909,7 +3979,7 @@ def train_yolo(args: argparse.Namespace, project_root: Path, document: dict[str,
     annotations = [annotation for frame in frames for annotation in frame.get("annotations", [])]
     training_result = {
         "completedAt": datetime.now(timezone.utc).isoformat(), "model": variant, "family": "yolo", "device": device,
-        "epochsRequested": epochs, "epochsCompleted": result["epochsCompleted"], "autoEpochs": auto_epochs,
+        "epochsRequested": epochs, "epochsCompleted": result["epochsCompleted"], "autoEpochs": auto_epochs, "tiled": tiled,
         "frameCount": len(frames), "annotatedFrames": sum(bool(frame.get("annotations")) for frame in frames),
         "annotationCount": len(annotations), "classes": sorted({str(item.get("category")) for item in annotations}),
         "splits": {name: len(items) for name, items in splits.items()},
@@ -6146,6 +6216,7 @@ def build_parser() -> argparse.ArgumentParser:
     train_parser.add_argument("--fresh-start", action="store_true")
     train_parser.add_argument("--auto-epochs", action="store_true", help="train until the score stops improving")
     train_parser.add_argument("--patience", type=int, help="epochs without improvement before stopping")
+    train_parser.add_argument("--no-tiles", action="store_true", help="train wide images only as a whole")
     train_parser.add_argument("--anonymize-fraction", type=float, default=0.0, help="share of training images whose heads are blurred (0-0.5)")
     train_parser.set_defaults(func=train)
 

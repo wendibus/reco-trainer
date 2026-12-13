@@ -85,7 +85,7 @@ class WorkerRoleTests(unittest.TestCase):
 
     def test_every_training_path_reads_the_choices(self):
         source = (ROOT / "ml_worker.py").read_text(encoding="utf-8")
-        self.assertEqual(source.count('.get("videoRoles")'), 5)
+        self.assertEqual(source.count('.get("videoRoles")'), 6)
         self.assertIn('"/api/video-role"', (ROOT / "local_worker.py").read_text(encoding="utf-8"))
         self.assertIn("VideoRoles", (ROOT / "app" / "FrameList.tsx").read_text(encoding="utf-8"))
 

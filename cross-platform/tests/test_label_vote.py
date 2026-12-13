@@ -208,7 +208,7 @@ class RunTests(unittest.TestCase):
         with mock.patch.object(ml_worker, "labeling_detectors", return_value=[(lambda: types.SimpleNamespace(predict=predict), ["ball"], set())]):
             ml_worker.ml_label_detect(args)
         self.assertEqual(sizes[0], (3000, 900))
-        self.assertTrue(all(size == (1008, 900) for size in sizes[1:]) and len(sizes) > 3)
+        self.assertTrue(all(size == (672, 672) for size in sizes[1:]) and len(sizes) > 3)
         self.assertEqual([(item["x"], item["y"]) for item in self.frame()["annotations"]], [(500, 400)])
 
     def test_qwen_is_not_started_when_all_agree(self):

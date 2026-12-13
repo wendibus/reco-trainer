@@ -84,7 +84,7 @@ class LauncherContractTests(unittest.TestCase):
             for required in ("payload.json", "local_worker.py", "ml_worker.py", "ui/index.html"):
                 self.assertIn(required, names)
             # Modules and data the workers load at run time must travel with them.
-            for companion in ("worker_base.py", "worker_state.py", "graphics_card.py", "onnx_info.py", "worker_run.py", "gpu_jobs.py", "video_files.py", "project_store.py", "torch_setup.py", "ml_labeling.py", "label_vote.py", "amd_training.py", "dataset_split.py", "reco_export.py", "anonymize.py", "teachers.py", "augment_studio.py", "vlm.py", "gpu_diagnosis.py", "field_geometry.py", "field_detect.py", "clear_view.py", "hard_cases.py", "sam3_labeler.py", "yolo_training.py", "model_registry.json"):
+            for companion in ("worker_base.py", "worker_state.py", "graphics_card.py", "onnx_info.py", "worker_run.py", "gpu_jobs.py", "video_files.py", "project_store.py", "torch_setup.py", "ml_labeling.py", "label_vote.py", "amd_training.py", "dataset_split.py", "reco_export.py", "anonymize.py", "teachers.py", "augment_studio.py", "vlm.py", "gpu_diagnosis.py", "field_geometry.py", "field_detect.py", "clear_view.py", "hard_cases.py", "training_tiles.py", "sam3_labeler.py", "yolo_training.py", "model_registry.json"):
                 self.assertIn(companion, names)
             manifest = json.loads(archive.read("payload.json"))
             self.assertEqual(manifest, {"version": version, "minLauncher": "0.20.0"})

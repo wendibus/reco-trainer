@@ -46,8 +46,12 @@
 - `TrackingView` is only for watching (detected, guessed, lost; close-up that follows the ball). Finding images for labeling is `HardCasesView`
   with `hard_cases.py` (`/api/hard-cases/*`): short moments spread over whole videos, one picture per mistake, answers kept in
   `.runtime/hard-cases`. Adopted pictures stay candidates until the own model has marked the other classes, so half-marked pictures never train.
-  Both use `find-balls-closely` (whole picture plus the labeling tiles). Training still squeezes whole pictures: on a 3840x1040 video a ball
-  is about 3x11 pixels there, so models stay unsure about it. Measured: square tiles find more balls than tiles shaped like the video.
+  Both use `find-balls-closely` (whole picture plus the labeling tiles). Square tiles find more balls than tiles shaped like the video.
+- Training (`training_tiles.py`): wide pictures train whole and in 1008 tiles, in all splits; `--no-tiles` switches it off. Squeezed whole,
+  a ball of a 3840x1040 video is about 3x11 pixels. Measured on 16 held-out pictures with 32 balls: ball AP50 0.16 before, 0.60 with tiles
+  (1008), 0.79 when detecting in 672 tiles (`DETECTOR_TILE`, used by labeling). Training in 672 tiles was no better and slower; folding the
+  panorama into two halves on top of each other did not help. Whole picture only, as Reco looks at it: 0.06 before, 0.21 with tiles.
+  `trainingSummary.tiled` marks such models: their stored scores are not comparable with untiled ones, so `promote_if_better` measures both.
 - Tools in the new interface: `CompareModels` (one button freezes the checked test images and compares) and `TrackingView`. The old
   `BenchmarkPanel` and `BallTrackingPlayer` stay for the old interface; tracking logic is shared in `useBallTracking`. Augmentation Studio is unchanged.
 - Field editor: "hide players" (`/api/clear-view`, `clear_view.py`, pictures in `field_detect.py`) is the median of project images of the
