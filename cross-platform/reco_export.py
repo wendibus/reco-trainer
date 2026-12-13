@@ -19,6 +19,7 @@ for the ball an F-score that counts recall double (operating_score).
 """
 from __future__ import annotations
 
+import math
 import statistics
 from pathlib import Path
 from typing import Any
@@ -90,14 +91,44 @@ def project_aspect(project_root: Path, frames: list[dict[str, Any]], image_size)
     return float(statistics.median(most)), len(most) / total
 
 
-def letterbox_image(image: Any, size: int):
-    """A PIL image -> the float32 [1, 3, S, S] tensor Reco feeds the model, plus the geometry."""
+CAMERA_ASPECT = 16 / 9
+PANORAMA_ASPECT = 2.4  # wider than any single camera
+
+
+def camera_pieces(width: float, height: float) -> list[tuple[int, int]]:
+    """(left, right) of the parts of a panorama that look like one camera's picture. Reco never sees a
+    panorama: it looks at each camera by itself. A picture that can come from one camera stays whole."""
+    if width / height <= PANORAMA_ASPECT:
+        return [(0, int(width))]
+    piece = round(height * CAMERA_ASPECT)
+    count = math.ceil(width / piece)
+    return [(round(number * (width - piece) / (count - 1)), round(number * (width - piece) / (count - 1)) + piece) for number in range(count)]
+
+
+def shrink_like_reco(pixels: Any, scale: float, width: int, height: int):
+    """An H x W x 3 array -> height x width x 3 floats. Reco takes the four pixels around each point and
+    smooths nothing, so a small ball loses more than with an ordinary resize. Judge models on this picture."""
     import numpy as np
-    width, height = image.size
-    scale, pad_x, pad_y, new_w, new_h = letterbox_geometry(width, height, size)
+
+    def places(count: int, limit: int):
+        at = np.arange(count, dtype=np.float32) / scale
+        first = np.minimum(np.floor(at).astype(np.int64), limit - 1)
+        return first, np.minimum(first + 1, limit - 1), at - np.floor(at)
+
+    left, right, across = places(width, pixels.shape[1])
+    top, bottom, down = places(height, pixels.shape[0])
+    across = across[None, :, None]
+    rows = [pixels[row][:, left] * (1 - across) + pixels[row][:, right] * across for row in (top, bottom)]
+    return rows[0] * (1 - down[:, None, None]) + rows[1] * down[:, None, None]
+
+
+def letterbox_image(image: Any, size: int):
+    """A PIL image (or an RGB array) -> the float32 [1, 3, S, S] tensor Reco feeds the model, plus the geometry."""
+    import numpy as np
+    pixels = np.asarray(image if isinstance(image, np.ndarray) else image.convert("RGB"))
+    scale, pad_x, pad_y, new_w, new_h = letterbox_geometry(pixels.shape[1], pixels.shape[0], size)
     canvas = np.full((size, size, 3), GREY, dtype=np.float32)
-    resized = np.asarray(image.convert("RGB").resize((new_w, new_h)), dtype=np.float32) / 255.0
-    canvas[int(pad_y):int(pad_y) + new_h, int(pad_x):int(pad_x) + new_w] = resized
+    canvas[int(pad_y):int(pad_y) + new_h, int(pad_x):int(pad_x) + new_w] = shrink_like_reco(pixels, scale, new_w, new_h) / 255.0
     return np.ascontiguousarray(canvas.transpose(2, 0, 1)[None]), (scale, pad_x, pad_y)
 
 

@@ -43,16 +43,25 @@
 - Shared building blocks: `FrameStage`, `EditorToolbar`, `EditorControls`, `FrameList`, `ReviewBars`, `ModelLibrary`, `ToolView`,
   `AppDialogs`, `FieldGeometryEditor`. A change there has to be checked in both interfaces.
 - Words of the new interface are in `stepText.ts` (four languages). German addresses the user with "du".
-- `TrackingView` is only for watching (detected, guessed, lost; close-up that follows the ball). Finding images for labeling is `HardCasesView`
+- `RecoView` (ball tracking) shows what the Reco app will do, and must never be better than Reco. It only takes the two camera videos
+  and Reco's calibration file: `reco_view.py` (ML venv: lens, shared view, field outline, ball rules, search with the exported file),
+  `reco_watch.py` (job, chosen files, `/api/reco-view*`, `.runtime/reco-view`). Reco searches each raw camera picture whole, never a
+  panorama, no tiles, no smoothing when it shrinks the picture (`reco_export.letterbox_image` does the same). Between two searches
+  Reco counts the old finds again for every picture. Reco is AGPL: only its behaviour was rebuilt, no code copied. Finding images for labeling is `HardCasesView`
   with `hard_cases.py` (`/api/hard-cases/*`): short moments spread over whole videos, one picture per mistake, answers kept in
   `.runtime/hard-cases`. Adopted pictures stay candidates until the own model has marked the other classes, so half-marked pictures never train.
-  Both use `find-balls-closely` (whole picture plus the labeling tiles). Square tiles find more balls than tiles shaped like the video.
+  It uses `find-balls-closely` (whole picture plus the labeling tiles). Square tiles find more balls than tiles shaped like the video.
 - Training (`training_tiles.py`): wide pictures train whole and in 1008 tiles, in all splits; `--no-tiles` switches it off. Squeezed whole,
   a ball of a 3840x1040 video is about 3x11 pixels. Measured on 16 held-out pictures with 32 balls: ball AP50 0.16 before, 0.60 with tiles
   (1008), 0.79 when detecting in 672 tiles (`DETECTOR_TILE`, used by labeling). Training in 672 tiles was no better and slower; folding the
-  panorama into two halves on top of each other did not help. Whole picture only, as Reco looks at it: 0.06 before, 0.21 with tiles.
+  panorama into two halves on top of each other did not help. Whole panorama only: 0.06 before, 0.21 with tiles.
   `trainingSummary.tiled` marks such models: their stored scores are not comparable with untiled ones, so `promote_if_better` measures both.
-- Tools in the new interface: `CompareModels` (one button freezes the checked test images and compares) and `TrackingView`. The old
+- Measured as Reco sees it, two 10 s stretches of one match, RF-DETR small, 25 epochs, 59 camera images: trained whole only the ball was
+  never followed; trained with tiles 43-51 % of the time, all 28 samples looked at were the ball. Trained with tiles on panoramas 77-81 %,
+  but 8 of 28 samples were no ball. YOLO26 small at 1280 was no better on 31 held-out balls.
+- Models are compared on what Reco would see (`run_benchmark_pass`, `camera_views`): whole camera pictures; a panorama (wider than 2.4)
+  is taken in parts shaped like camera pictures. The Reco export of a panorama project is built for 16:9, not for the panorama.
+- Tools in the new interface: `CompareModels` (one button freezes the checked test images and compares) and `RecoView`. The old
   `BenchmarkPanel` and `BallTrackingPlayer` stay for the old interface; tracking logic is shared in `useBallTracking`. Augmentation Studio is unchanged.
 - Field editor: "hide players" (`/api/clear-view`, `clear_view.py`, pictures in `field_detect.py`) is the median of project images of the
   video with known boxes left out, or of moments read from the video when there are few; kept in `.runtime/clear-view`. A moving camera is

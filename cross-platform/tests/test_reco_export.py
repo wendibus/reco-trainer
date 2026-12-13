@@ -54,6 +54,21 @@ class NamesAndGeometryTests(unittest.TestCase):
         self.assertEqual(reco_export.input_size_for([384]), 960)
         self.assertEqual(reco_export.input_size_for([384, 704]), 1280)
 
+    def test_a_panorama_is_judged_in_parts_shaped_like_a_camera_picture(self):
+        self.assertEqual(reco_export.camera_pieces(1920, 1080), [(0, 1920)])
+        pieces = reco_export.camera_pieces(3840, 1040)
+        self.assertEqual((pieces[0][0], pieces[-1][1], len(pieces)), (0, 3840, 3))
+        self.assertTrue(all(right - left == 1849 for left, right in pieces))
+
+    def test_the_picture_is_shrunk_without_smoothing_like_reco(self):
+        pixels = np.zeros((8, 8, 3), dtype=np.uint8)
+        pixels[0, 0] = 200  # kept as it is: an ordinary resize would mix it with its neighbours
+        tensor, _ = reco_export.letterbox_image(pixels, 4)
+        self.assertAlmostEqual(float(tensor[0, 0, 0, 0]), 200 / 255, places=5)
+        pixels[:] = 0
+        pixels[0, 1] = 200  # falls between the points Reco looks at
+        self.assertEqual(float(reco_export.letterbox_image(pixels, 4)[0].max()), 0)
+
     def test_project_aspect_is_the_most_common_shape_of_the_images(self):
         sizes = {"a.jpg": (1920, 1080), "b.jpg": (1280, 720), "c.jpg": (640, 480)}
         frames = [{"relativePath": name} for name in sizes] + [{"note": "no path"}]

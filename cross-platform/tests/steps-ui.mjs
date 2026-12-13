@@ -22,7 +22,7 @@ try {
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
   const second = { ...frame('three', [box('b3', 'ball', 0.9)]), videoID: 'second', videoName: 'b.mp4' };
-  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const hardCases = []; let clearView = false; const more = [];
+  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const hardCases = []; const reco = { files: {}, offset: 0, field: false, result: null, ball: true }; let clearView = false; const more = [];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -35,6 +35,10 @@ try {
     if (path === '/api/open-project' || path === '/api/new-project') { opened.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
     if (['/api/benchmark-ground-truth', '/api/benchmark', '/api/activate-model', '/api/combine-models', '/api/simulate-ball-tracking', '/api/simulation-gaps'].includes(path)) { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
     if (path === '/api/simulation-frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
+    if (path === '/api/reco-view/image') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450"/>' });
+    if (path === '/api/reco-view/start') { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: {} }); }
+    if (path === '/api/reco-view/pick') reco.files[route.request().postDataJSON().part] = { name: 'x', found: true };
+    if (path.startsWith('/api/reco-view')) return route.fulfill({ json: reco });
     if (path === '/api/hard-cases') return route.fulfill({ json: { cases: hardCases, videos: [{ id: 'vid', name: 'a.mp4', images: 2, found: true }, { id: 'gone', name: 'gone.mp4', images: 4, found: false }], modelKnowsBall: true } });
     if (path === '/api/hard-cases/image') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
     if (path.startsWith('/api/hard-cases/')) { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: {} }); }
@@ -165,30 +169,31 @@ try {
   assert.equal(calls[2][1].packageID, 'm2');
   assert.deepEqual(calls[3][1].members, [{ packageID: 'm2', categories: ['ball'] }, { packageID: 'm1', categories: ['player'] }]);
 
-  // Ball tracking: choose a video, a model and a section, then see what the model sees at every moment.
+  // Ball tracking as in Reco: choose both cameras and the calibration, then see what Reco makes of the finds.
   calls.length = 0;
   const tool = async (name) => { await page.getByRole('button', { name: 'Tools' }).click(); await page.locator('.steps-menu').getByRole('button', { name, exact: true }).click(); };
-  await tool('Ball tracking');
-  await page.getByLabel(/^Model/).selectOption('m2'); await page.getByLabel(/^Section/).selectOption('share-0.5');
-  await page.getByRole('button', { name: 'Follow the ball' }).click();
+  await tool('Ball tracking as in Reco');
+  await page.getByText(/finished panorama does not fit/).waitFor();
+  const follow = page.getByRole('button', { name: 'Follow the ball' });
+  for (const part of ['Left camera', 'Right camera', 'Reco calibration']) { assert.equal(await follow.isDisabled(), true); await page.getByRole('button', { name: `${part}: Choose` }).click(); await page.getByRole('button', { name: `${part}: Change` }).waitFor(); }
+  await page.getByRole('button', { name: 'Compare two' }).click();
+  await page.getByLabel(/^Model B/).selectOption('m2'); await page.getByLabel(/^Section/).selectOption('60');
+  calls.length = 0; await follow.click();
   for (let i = 0; i < 20 && !calls.length; i += 1) await page.waitForTimeout(100);
-  assert.deepEqual([calls[0][1].slot, calls[0][1].videoID, calls[0][1].package, calls[0][1].lengthFraction, calls[0][1].closely], ['a', 'vid', 'm2', .5, true]);
-  const shot = (index, confidence) => ({ file: `${index}.jpg`, timestamp: index / 12, width: 800, height: 400, ball: confidence ? { x: 10 + index, y: 10, width: 8, height: 8, confidence } : null });
-  state.simulation = { id: 'run', fps: 12, frames: Array.from({ length: 40 }, (_, index) => shot(index, index < 20 ? .8 : index < 30 ? .1 : 0)), model: 'M2', video: 'x.mp4', scenes: [] };
-  await page.reload(); await tool('Ball tracking');
-  await page.getByRole('heading', { name: 'Ball followed 70 % of the time' }).waitFor();
-  await page.getByRole('button', { name: 'Pause' }).click();
-  const now = page.locator('.tracking-state h3'); const at = page.getByLabel('Position in the video');
-  await at.fill(String(10 / 12)); await now.getByText('Detected').waitFor(); await page.locator('.tracking-closeup.detected').waitFor();
-  await at.fill(String(22 / 12)); await now.getByText('Guessed').waitFor();
-  await page.getByRole('button', { name: 'Next place it is lost' }).click(); await at.fill(String(32 / 12)); await now.getByText('Lost').waitFor();
-  // A model that hardly believes its finds: say so and offer to count them.
-  state.simulation = { ...state.simulation, id: 'shy', frames: Array.from({ length: 40 }, (_, index) => shot(index, .12)) };
-  await page.reload(); await tool('Ball tracking');
-  await page.getByRole('heading', { name: 'Not found' }).waitFor();
-  await page.getByRole('button', { name: 'Count from 10 %' }).click();
-  await page.getByRole('heading', { name: 'Ball followed 100 % of the time' }).waitFor();
-  await page.getByText('Many of them may be wrong').waitFor();
+  assert.deepEqual(calls[0], ['/api/reco-view/start', { packages: ['', 'm2'], length: 60, start: 0, mode: 'players', every: 3, offset: null, language: 'en' }]);
+  const find = { camera: 'right', x: .5, y: .5, width: .01, height: .02, confidence: .4 };
+  const steps = Array.from({ length: 40 }, (_, index) => index < 20 ? { state: 'tracking', ball: find } : index < 30 ? { state: 'holding', ball: find } : { state: 'lost', ball: null });
+  reco.result = { id: 'run', videos: { left: 'l.mp4', right: 'r.mp4' }, fps: 20, start: 5, count: 40, offset: 0, soundOffset: -95, sizes: { left: [800, 450], right: [800, 450] }, models: [{ name: 'M2', package: 'm2', players: true, steps, others: steps.map((_, index) => index ? [] : [{ ...find, camera: 'left' }]), counts: { tracking: 60, holding: 30, lost: 30 } }] };
+  await page.reload(); await tool('Ball tracking as in Reco');
+  await page.getByRole('heading', { name: 'Ball detected 50 % of the time' }).waitFor();
+  const now = page.locator('.tracking-state h4'); const at = page.getByLabel('Position in the video');
+  await now.getByText('Detected').waitFor(); assert.equal(await page.locator('.reco-pictures figure').nth(0).locator('rect').count(), 1); assert.equal(await page.locator('.reco-pictures figure').nth(1).locator('rect').count(), 1);
+  await at.fill('25'); await now.getByText('Held').waitFor();
+  await page.getByRole('button', { name: 'Next place without ball' }).click(); await now.getByText('Lost').waitFor(); assert.equal(await at.inputValue(), '30');
+  // The sound says the cameras are apart: offer the same section with that value.
+  calls.length = 0; await page.getByRole('button', { name: 'Watch with -95' }).click();
+  for (let i = 0; i < 20 && !calls.length; i += 1) await page.waitForTimeout(100);
+  assert.equal(calls[0][1].offset, -95);
 
   // Tricky images: search, answer with keys and clicks, take them over.
   calls.length = 0;
@@ -216,6 +221,8 @@ try {
   await page.getByRole('button', { name: 'Back to the previous interface' }).click();
   await page.locator('.preview-header').waitFor();
   // The old views still work on the same logic.
+  state.simulation = { id: 'run', fps: 12, frames: Array.from({ length: 12 }, (_, index) => ({ file: `${index}.jpg`, timestamp: index / 12, width: 800, height: 400, ball: { x: 10 + index, y: 10, width: 8, height: 8, confidence: .8 } })), model: 'M2', video: 'x.mp4', scenes: [] };
+  await page.reload();
   await page.getByRole('button', { name: 'Simulate ball tracking' }).click();
   await page.locator('.ball-tracking-workspace .ball-tracking-summary').waitFor();
   await page.getByRole('button', { name: 'Test models' }).click(); await page.locator('.benchmark-workspace .ranking-card').first().waitFor();

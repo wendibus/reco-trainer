@@ -89,10 +89,8 @@ function useStableSimulation(simulation: Simulation | null | undefined) {
 }
 
 // The look-ahead is set in seconds, so it means the same at every density of images.
-function prepare(whole: Simulation | null, lookaheadSeconds: number, surely = 0): Prepared | null {
-  if (!whole || !whole.frames.length) return null;
-  // Finds below the chosen confidence do not count.
-  const simulation = surely ? { ...whole, frames: whole.frames.map((frame) => frame.ball && frame.ball.confidence < surely ? { ...frame, ball: null } : frame) } : whole;
+function prepare(simulation: Simulation | null, lookaheadSeconds: number): Prepared | null {
+  if (!simulation || !simulation.frames.length) return null;
   const fps = simulation.fps || 12;
   const detections = simulation.frames.map((frame) => frame.ball ? { x: frame.ball.x, y: frame.ball.y } : null);
   return { simulation, frames: simulation.frames, fps, duration: simulation.frames.length / fps, resolved: resolve(detections, Math.round(lookaheadSeconds * fps)) };
@@ -130,8 +128,7 @@ function loadSection(projectKey: string | undefined): SavedSection | null {
 const percent = (value: number) => `${Math.round(value * 100)} %`;
 
 /** Everything behind the simulation except its markup; both interfaces show it their own way. */
-/// options: closely = also look at wide pictures part by part; surely = from which confidence a find counts.
-export function useBallTracking(props: BallTrackingProps, { closely = false, surely = 0 } = {}) {
+export function useBallTracking(props: BallTrackingProps) {
   const t = text[props.language];
   const h = hintText[props.language];
   const [lookaheadSeconds, setLookaheadSeconds] = useState(0.7);
@@ -175,8 +172,8 @@ export function useBallTracking(props: BallTrackingProps, { closely = false, sur
   const ballClass = props.sport === 'hockey' ? 'puck' : 'ball';
   const ballModels = useMemo(() => (props.models ?? []).filter((model) => model.classes?.includes(ballClass) && (!props.sport || !model.sport || model.sport === props.sport)), [props.models, props.sport, ballClass]);
 
-  const preparedA = useMemo(() => prepare(a.simulation, lookaheadSeconds, surely), [a.simulation, lookaheadSeconds, surely]);
-  const preparedB = useMemo(() => compare ? prepare(b.simulation, lookaheadSeconds, surely) : null, [compare, b.simulation, lookaheadSeconds, surely]);
+  const preparedA = useMemo(() => prepare(a.simulation, lookaheadSeconds), [a.simulation, lookaheadSeconds]);
+  const preparedB = useMemo(() => compare ? prepare(b.simulation, lookaheadSeconds) : null, [compare, b.simulation, lookaheadSeconds]);
   const shown = [preparedA, preparedB].filter((item): item is Prepared => item !== null);
   const duration = Math.max(0, ...shown.map((item) => item.duration));
   const step = 1 / Math.max(1, ...shown.map((item) => item.fps));
@@ -219,7 +216,7 @@ export function useBallTracking(props: BallTrackingProps, { closely = false, sur
     setRunning({ slot });
     try {
       await props.post('/api/simulate-ball-tracking', {
-        slot, sameVideo, again, videoID: videoID || undefined, start: startSeconds, length: lengthSeconds, lengthFraction: fraction || undefined, every, model: props.modelSize || 'nano', package: choice[slot] || undefined, threshold: surely ? 0.05 : 0.25, closely: closely || undefined, language: props.language,
+        slot, sameVideo, again, videoID: videoID || undefined, start: startSeconds, length: lengthSeconds, lengthFraction: fraction || undefined, every, model: props.modelSize || 'nano', package: choice[slot] || undefined, threshold: 0.25, language: props.language,
       });
     } catch { setRunning(null); /* surfaced via props.error from worker status */ }
   }

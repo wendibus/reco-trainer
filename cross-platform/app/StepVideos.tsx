@@ -54,6 +54,8 @@ export default function StepVideos({ trainer, go, onNewProject }: StepProps) {
     <p>{s.startIntro}</p>
     <div className="steps-start"><ProjectList trainer={trainer} onNew={() => onNewProject?.()} /></div>
   </div>;
+  // Wider than any single camera: a stitched picture, which Reco itself never searches.
+  const panoramas = frames.length > 0 && frames.every((frame) => frame.width / frame.height > 2.4);
   if (!framesReady) return <div className="steps-empty">
     <h2>{folderName}</h2>
     <p>{s.addIntro}</p>
@@ -67,6 +69,7 @@ export default function StepVideos({ trainer, go, onNewProject }: StepProps) {
       <div className="steps-title"><div><h2>{s.videosTitle}</h2><p>{s.videosIntro}</p></div></div>
       {undo}
       {offer}
+      {panoramas && <div className="steps-tip"><div><h3>{s.panorama}</h3><p>{s.panoramaHint}</p></div></div>}
       <ul className="steps-videos">
         {videoNames.map((name) => {
           const own = frames.filter((frame) => (frame.videoName ?? '') === name);

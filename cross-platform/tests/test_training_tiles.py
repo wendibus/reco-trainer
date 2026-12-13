@@ -70,6 +70,38 @@ class TrainingTilesTests(unittest.TestCase):
         self.assertAlmostEqual(share, training_tiles.OTHER_TILES, delta=0.05)
 
 
+class ViewTests(unittest.TestCase):
+    """Models are compared on what Reco would see: whole camera pictures, never a panorama."""
+
+    def look(self, width, height, box):
+        seen = []
+
+        class Model:
+            def predict(self, paths, threshold):
+                results = []
+                for path in paths:
+                    with Image.open(path) as image:
+                        seen.append(image.size)
+                    results.append(mock.Mock(xyxy=[box], confidence=[0.9], class_id=[0], data={"class_name": ["ball"]}))
+                return results
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            (root / "frames").mkdir()
+            Image.new("RGB", (width, height)).save(root / "frames" / "a.jpg")
+            predictions, _ = ml_worker.run_benchmark_pass(Model(), [{"id": "a", "relativePath": "frames/a.jpg"}], {"ball"}, "basketball", 0.1, 2, root, "x", "en")
+        return seen, [item["box"] for item in predictions]
+
+    def test_a_camera_picture_stays_whole(self):
+        self.assertEqual(self.look(1920, 1080, [10, 20, 30, 40]), ([(1920, 1080)], [[10.0, 20.0, 30.0, 40.0]]))
+
+    def test_a_panorama_is_taken_in_camera_shaped_parts(self):
+        seen, boxes = self.look(3840, 1040, [100, 20, 130, 50])
+        self.assertEqual(seen, [(1849, 1040)] * 3)
+        self.assertEqual(sorted(box[0] for box in boxes), [100, 1096, 2091])
+        self.assertEqual(len(self.look(3840, 1040, [0, 20, 30, 50])[1]), 1)  # cut off at an inner edge: the next part sees it whole
+
+
 class PromotionTests(unittest.TestCase):
     """A model trained with tiles has scores from other test pictures than the one before."""
 

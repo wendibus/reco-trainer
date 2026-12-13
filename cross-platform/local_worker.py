@@ -72,6 +72,12 @@ from hard_cases import (  # standard library only: pictures the model has troubl
     hard_cases_info,
     image_path as hard_case_image,
 )
+from reco_watch import (  # standard library only: ball tracking by the rules of the Reco app
+    keep_choice,
+    picture_path as reco_view_picture,
+    reco_view_info,
+    reco_view_job,
+)
 from ml_labeling import (  # standard library only: labeling with SAM 3, the own model and Qwen
     ML_LABELING,
     ml_labeling_extractors,
@@ -790,6 +796,32 @@ def select_model_package(suffix: str = ".recomodel") -> Path:
     if not selected.is_file() or selected.suffix.lower() != suffix:
         raise RuntimeError(localized(f"Bitte eine vorhandene {suffix}-Datei auswählen.", f"Please select an existing {suffix} file.", f"Selecciona un archivo {suffix} existente.", f"Veuillez sélectionner un fichier {suffix} existant."))
     return selected
+
+
+def select_calibration_file() -> Path:
+    """Native file picker for the JSON file Reco writes when it calibrates a match."""
+    configured = os.environ.get("RECO_CALIBRATION_FILE")
+    prompt = localized("Kalibrierung von Reco auswählen", "Select Reco's calibration", "Selecciona la calibración de Reco", "Sélectionnez le calibrage de Reco")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    if sys.platform == "darwin":
+        command = ["/usr/bin/osascript", "-e", f'POSIX path of (choose file with prompt "{prompt}" of type {{"json"}})']
+    elif sys.platform == "win32":
+        command = [shutil.which("powershell") or shutil.which("pwsh") or "powershell", "-NoProfile", "-Command", (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; "
+            "$dialog = New-Object System.Windows.Forms.OpenFileDialog; $dialog.Filter = 'Reco (*.json)|*.json'; "
+            "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.FileName }"
+        )]
+    elif shutil.which("zenity"):
+        command = ["zenity", "--file-selection", f"--title={prompt}", "--file-filter=Reco | *.json"]
+    elif shutil.which("kdialog"):
+        command = ["kdialog", "--getopenfilename", str(Path.home()), "*.json"]
+    else:
+        raise RuntimeError(localized("Für die Dateiauswahl bitte Zenity oder KDialog installieren.", "Please install Zenity or KDialog to select files.", "Instala Zenity o KDialog para seleccionar archivos.", "Veuillez installer Zenity ou KDialog pour sélectionner des fichiers."))
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    if result.returncode != 0 or not result.stdout.strip():
+        raise RuntimeError(localized("Dateiauswahl wurde abgebrochen.", "File selection was cancelled.", "Se canceló la selección del archivo.", "La sélection du fichier a été annulée."))
+    return Path(result.stdout.strip()).resolve()
 
 
 def select_video_file() -> Path:
@@ -1619,7 +1651,7 @@ def simulate_ball_tracking(video: Path, payload: dict) -> None:
             STATE.update(progress=0.35 + 0.65 * done / max(total, 1), stage=stage(3, detect_label), message=f"{detect_label} … {done}/{total}")
 
         detections = run_json([
-            str(venv_python), str(worker), "find-balls-closely" if payload.get("closely") else "simulate-ball-tracking",
+            str(venv_python), str(worker), "simulate-ball-tracking",
             "--project", str(root), "--frames-dir", str(frames_dir),
             "--model", model, "--threshold", str(threshold), "--language", language,
             "--partial", str(partial_path),
@@ -3014,9 +3046,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if route.path == "/api/hard-cases/image":
+        if route.path in {"/api/hard-cases/image", "/api/reco-view/image"}:
             root = STATE.project_root
-            target = hard_case_image(root, (parse_qs(route.query).get("file") or [""])[0]) if root else None
+            find = hard_case_image if route.path == "/api/hard-cases/image" else reco_view_picture
+            target = find(root, (parse_qs(route.query).get("file") or [""])[0]) if root else None
             if target is None:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
@@ -3243,6 +3276,14 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/ml-labeling/start":
                 job = JOBS.submit("ml-labeling", ml_labeling_job, payload)
                 self.json_response({"ok": True, "job": job})
+            elif self.path == "/api/reco-view":
+                self.json_response({"ok": True, **reco_view_info()})
+            elif self.path == "/api/reco-view/pick":
+                part = str(payload.get("part") or "")
+                keep_choice(part, select_calibration_file() if part == "calibration" else select_video_files(several=False)[0])
+                self.json_response({"ok": True, **reco_view_info()})
+            elif self.path == "/api/reco-view/start":
+                self.json_response({"ok": True, "job": JOBS.submit("reco-view", reco_view_job, payload)})
             elif self.path == "/api/simulate-ball-tracking":
                 video = simulation_video(payload)
                 job = JOBS.submit("simulate-ball-tracking", simulate_ball_tracking, video, payload)

@@ -44,6 +44,7 @@ import dataset_split  # standard library only: which images train, validate and 
 from dataset_split import is_imported_frame, split_frames, stable_bucket, trains_on
 import yolo_training  # standard library only at import; Ultralytics is optional (AGPL-3.0)
 import reco_export  # standard library only at import; torch/onnx only inside the export
+import reco_view  # follows the ball by the rules of the Reco app; heavy packages only inside
 
 # Sibling modules (teachers.py, anonymize.py) must import however this file is loaded -
 # as a script, from the payload, or by tests from another folder.
@@ -1058,6 +1059,23 @@ def normalize_detection_batch(predictions: Any, expected_count: int) -> list[Any
     return normalized
 
 
+def camera_views(path: Path, folder: Path, number: int) -> list[tuple[Path, tuple[int, int, int, int] | None, tuple[int, int]]]:
+    """(file, part of the image or None for all of it, image size) for everything Reco would see of an image."""
+    size = image_size(path)
+    pieces = reco_export.camera_pieces(*size) if size else []
+    if len(pieces) < 2:
+        return [(path, None, size or (0, 0))]
+    from PIL import Image
+    views = []
+    with Image.open(path) as opened:
+        image = opened.convert("RGB")
+    for left, right in pieces:
+        target = folder / f"{number}-{left}.jpg"
+        image.crop((left, 0, right, size[1])).save(target, quality=95)
+        views.append((target, (left, 0, right, size[1]), size))
+    return views
+
+
 def run_benchmark_pass(
     model: Any,
     frames: list[dict[str, Any]],
@@ -1075,8 +1093,13 @@ def run_benchmark_pass(
     each member of a combined/ensemble candidate, which calls this once per
     member restricted to that member's own category subset (package_classes),
     so evaluate_predictions() sees one merged prediction list either way.
+
+    Every image is looked at whole, as the Reco camera app looks at a camera picture. Only a panorama,
+    which Reco never sees, is taken in parts shaped like camera pictures (reco_export.camera_pieces).
     """
     predictions: list[dict[str, Any]] = []
+    import sam3_labeler
+
     inference_seconds = 0.0
     frames_root = (frames_root or project_root / "frames").resolve()
     for start in range(0, len(frames), batch_size):
@@ -1087,10 +1110,16 @@ def run_benchmark_pass(
             if frames_root not in candidate_path.parents or not candidate_path.is_file():
                 raise RuntimeError(f"Benchmark frame is missing: {frame.get('id')}")
             paths.append(str(candidate_path))
-        inference_started = time.perf_counter()
-        detected_batch = normalize_detection_batch(model.predict(paths, threshold=threshold), len(batch))
-        inference_seconds += time.perf_counter() - inference_started
-        for frame, detections in zip(batch, detected_batch):
+        with tempfile.TemporaryDirectory(prefix="reco-benchmark-") as temporary:
+            views = [(frame, *view) for number, (frame, path) in enumerate(zip(batch, paths)) for view in camera_views(Path(path), Path(temporary), number)]
+            detected: list[Any] = []
+            inference_started = time.perf_counter()
+            for at in range(0, len(views), batch_size):
+                part = [str(view[1]) for view in views[at : at + batch_size]]
+                detected += normalize_detection_batch(model.predict(part, threshold=threshold), len(part))
+            inference_seconds += time.perf_counter() - inference_started
+        per_frame: dict[str, dict[str, list[tuple[tuple[float, ...], float]]]] = {}
+        for (frame, _path, window, size), detections in zip(views, detected):
             detection_data = (getattr(detections, "data", {}) or {})
             names = detection_data.get("class_name")
             for index, box in enumerate(detections.xyxy):
@@ -1099,7 +1128,15 @@ def run_benchmark_pass(
                 category = benchmark_detection_category(detected_name, class_id, sport, package_classes)
                 if not category:
                     continue
-                predictions.append({"frameID": str(frame.get("id")), "category": category, "confidence": float(detections.confidence[index]), "box": [float(value) for value in box]})
+                corners, confidence = [float(value) for value in box], float(detections.confidence[index])
+                if window is None:
+                    predictions.append({"frameID": str(frame.get("id")), "category": category, "confidence": confidence, "box": corners})
+                    continue
+                corners = [corners[0] + window[0], corners[1], corners[2] + window[0], corners[3]]
+                if not sam3_labeler.touches_inner_edge(tuple(corners), window, *size):
+                    per_frame.setdefault(str(frame.get("id")), {}).setdefault(category, []).append((tuple(corners), confidence))
+        for frame_id, found in per_frame.items():
+            predictions += [{"frameID": frame_id, "category": category, "confidence": confidence, "box": list(box)} for box, confidence, category in sam3_labeler.merge_detections(found)]
         emit(localized(language, f"{progress_label}: {min(start + batch_size, len(frames))}/{len(frames)}", f"{progress_label}: {min(start + batch_size, len(frames))}/{len(frames)}"))
     return predictions, inference_seconds
 
@@ -3789,9 +3826,9 @@ def trained_in_tiles(manifest: dict[str, Any] | None) -> bool:
 
 
 def scores_on_own_images(project_root: Path, manifests: list[dict[str, Any]], language: str) -> list[float] | None:
-    """mAP50 of several library models on the same images of this project, looking at them as labeling does.
+    """mAP50 of several library models on the same images of this project, looking at them as the Reco
+    camera app does: no tiles, because Reco has none. The model that is best there is the one to use.
     Only the validation and test images: no model of this project trained on them. None when it cannot be measured."""
-    from PIL import Image
     try:
         document = require_project(project_root, language)
         splits, _ = split_frames([frame for frame in document.get("frames", []) if trains_on(frame)], language, document.get("videoRoles"))
@@ -3800,21 +3837,13 @@ def scores_on_own_images(project_root: Path, manifests: list[dict[str, Any]], la
         if not classes or any(manifest.get("ensemble") for manifest in manifests):
             return None
         scores = []
-        with tempfile.TemporaryDirectory(prefix="reco-measure-") as temporary:
-            for number, manifest in enumerate(manifests, start=1):
-                model = simulation_package_model(project_root, str(manifest["packageID"]), classes[0], language)[0]
-                names = detection_category_map(classes)
-                predictions = []
-                for index, frame in enumerate(frames, start=1):
-                    with Image.open(project_root / str(frame["relativePath"])) as opened:
-                        image = opened.convert("RGB")
-                    predictions += [
-                        {"frameID": str(frame["id"]), "category": category, "confidence": score, "box": list(box)}
-                        for box, score, category in detect_in_tiles(model, image, names, dict.fromkeys(classes, 0.02), Path(temporary))
-                    ]
-                    emit(localized(language, f"Modelle fair vergleichen ({number}/{len(manifests)}): {index}/{len(frames)}", f"Comparing the models fairly ({number}/{len(manifests)}): {index}/{len(frames)}"))
-                scores.append(float(evaluate_predictions(frames, predictions, classes)["mAP50"]))
-                del model
+        for number, manifest in enumerate(manifests, start=1):
+            model = simulation_package_model(project_root, str(manifest["packageID"]), classes[0], language)[0]
+            label = localized(language, f"Modelle fair vergleichen ({number}/{len(manifests)})", f"Comparing the models fairly ({number}/{len(manifests)})",
+                              f"Comparando los modelos ({number}/{len(manifests)})", f"Comparaison équitable des modèles ({number}/{len(manifests)})")
+            predictions, _ = run_benchmark_pass(model, frames, set(classes), str(document["sport"]), 0.02, 1, project_root, label, language, project_root)
+            scores.append(float(evaluate_predictions(frames, predictions, classes)["mAP50"]))
+            del model
         return scores
     except (Exception, SystemExit) as error:  # noqa: BLE001 - the training is done; only the comparison is missing
         emit(localized(language, f"Der Vergleich der Modelle auf eigenen Bildern ist fehlgeschlagen: {error}", f"Comparing the models on your own images failed: {error}"))
@@ -5463,13 +5492,17 @@ def reco_score_thresholds(path: Path, project_root: Path, document: dict[str, An
     used: list[dict[str, Any]] = []
     for frame in valid:
         try:
-            with Image.open(project_root / str(frame["relativePath"])) as source_image:
-                rows = reco_export.detect_like_reco(session, size, source_image.convert("RGB"), SWEEP_THRESHOLDS[0])
+            with Image.open(project_root / str(frame["relativePath"])) as opened_image:
+                source_image = opened_image.convert("RGB")
+            for left, right in reco_export.camera_pieces(*source_image.size):
+                rows = reco_export.detect_like_reco(session, size, source_image.crop((left, 0, right, source_image.height)), SWEEP_THRESHOLDS[0])
+                inside = [item for item in frame.get("annotations", []) if left <= float(item["x"]) and float(item["x"]) + float(item["width"]) <= right]
+                piece = {**frame, "id": f"{frame.get('id')}-{left}", "annotations": [{**item, "x": float(item["x"]) - left} for item in inside]}
+                used.append(piece)
+                predictions.extend({"frameID": piece["id"], "category": categories[class_id], "confidence": confidence, "box": [x1, y1, x2, y2]}
+                                   for x1, y1, x2, y2, confidence, class_id in rows if 0 <= class_id < len(categories))
         except (OSError, KeyError, ValueError, TypeError):
             continue
-        used.append(frame)
-        predictions.extend({"frameID": str(frame.get("id")), "category": categories[class_id], "confidence": confidence, "box": [x1, y1, x2, y2]}
-                           for x1, y1, x2, y2, confidence, class_id in rows if 0 <= class_id < len(categories))
     if not used:
         return None
     per_class: dict[str, dict[str, Any]] = {}
@@ -5481,7 +5514,19 @@ def reco_score_thresholds(path: Path, project_root: Path, document: dict[str, An
             score = reco_export.operating_score(name, float(entry["precision"]), float(entry["recall"]))
             if name not in per_class or score >= per_class[name]["f1"]:
                 per_class[name] = {"threshold": threshold, "f1": score, "groundTruth": entry["groundTruth"]}
-    return reco_export.calibrated_thresholds(per_class, categories), len(used)
+    return reco_export.calibrated_thresholds(per_class, categories), len(valid)
+
+
+def watch_like_reco(args: argparse.Namespace) -> None:
+    """Follow the ball through the two camera videos by Reco's own rules (see reco_view.py)."""
+    def progress(done: int, total: int) -> None:
+        print(f"RECO_PROGRESS {done} {total}", file=sys.stderr, flush=True)
+
+    result = reco_view.run({"left": Path(args.left), "right": Path(args.right)}, Path(args.calibration), [Path(item) for item in args.file], Path(args.folder),
+                           mode=args.mode, start=args.start, length=args.length, every=args.every, offset=args.offset, progress=progress)
+    if args.ffmpeg:
+        result["soundOffset"] = reco_view.sound_offset({"left": Path(args.left), "right": Path(args.right)}, args.ffmpeg, result["videoFps"], result["duration"])
+    print(json.dumps(result, ensure_ascii=False))
 
 
 def export_reco(args: argparse.Namespace) -> None:
@@ -5503,15 +5548,15 @@ def export_reco(args: argparse.Namespace) -> None:
     if not categories:
         raise SystemExit(localized(language, f"„{label}“ erkennt keine der gewählten Klassen ({', '.join(wanted)}).", f"“{label}” detects none of the chosen classes ({', '.join(wanted)}).",
                                    f"«{label}» no detecta ninguna de las clases elegidas ({', '.join(wanted)}).", f"« {label} » ne détecte aucune des classes choisies ({', '.join(wanted)})."))
-    export_dir = project_root / "exports" / "reco"
-    export_dir.mkdir(parents=True, exist_ok=True)
-    target = export_dir / f"{package_file_slug(label)}-{'-'.join(categories)}.onnx"
+    target = Path(args.output).resolve() if getattr(args, "output", "") else project_root / "exports" / "reco" / f"{package_file_slug(label)}-{'-'.join(categories)}.onnx"
+    target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".partial")
     frames = [frame for frame in document.get("frames", []) if trains_on(frame)]
     emit(localized(language, f"Exportiere „{label}“ für Reco: {', '.join(categories)} …", f"Exporting “{label}” for Reco: {', '.join(categories)} …",
                    f"Exportando «{label}» para Reco: {', '.join(categories)} …", f"Export de « {label} » pour Reco : {', '.join(categories)} …"))
     aspect = None
     aspect_share = 1.0
+    panorama = False
     thresholds: list[float] | None = None
     calibration_images = 0
     try:
@@ -5555,6 +5600,10 @@ def export_reco(args: argparse.Namespace) -> None:
                                 "columns": [class_map[item] for item in member_categories], "ids": [float(categories.index(item)) for item in member_categories]})
             size = reco_export.input_size_for([member["resolution"] for member in members])
             aspect, aspect_share = reco_export.project_aspect(project_root, frames, image_size)
+            if aspect > reco_export.PANORAMA_ASPECT:
+                # The file cuts Reco's grey borders off at fixed rows. Cut for a panorama it would take
+                # away the upper and lower part of every camera picture, and those are all Reco shows it.
+                aspect, aspect_share, panorama = reco_export.CAMERA_ASPECT, 1.0, True
             reco_export.export_onnx(reco_export.rfdetr_wrapper(members, size, aspect), size, partial)
             if not getattr(args, "raw_scores", False):
                 emit(localized(language, "Passe die Sicherheiten an Recos Schwelle an …", "Fitting the confidences to Reco's threshold …",
@@ -5587,7 +5636,10 @@ def export_reco(args: argparse.Namespace) -> None:
                     with Image.open(project_root / str(frame["relativePath"])) as source_image:
                         boxes = [(float(item["x"]), float(item["y"]), float(item["width"]), float(item["height"]))
                                  for item in frame.get("annotations", []) if item.get("category") in categories]
-                        samples.append((source_image.convert("RGB"), boxes))
+                        picture = source_image.convert("RGB")
+                        pieces = [(left, right, [(x - left, y, w, h) for x, y, w, h in boxes if left <= x and x + w <= right])
+                                  for left, right in reco_export.camera_pieces(*picture.size)]
+                        samples += [(picture.crop((left, 0, right, picture.height)), inside) for left, right, inside in pieces if inside]
                 except (OSError, KeyError, ValueError, TypeError):
                     continue
         # A calibrated file is checked at the threshold Reco uses without any setting.
@@ -5622,6 +5674,12 @@ def export_reco(args: argparse.Namespace) -> None:
                        "No validation images of these classes: the confidences stay unchanged. Reco's default threshold 0.10 is usually too low for RF-DETR; set 0.25 to 0.5 there.",
                        "Sin imágenes de validación de estas clases: las confianzas no cambian. El umbral por defecto de Reco, 0,10, suele ser demasiado bajo para RF-DETR; ajusta allí entre 0,25 y 0,5.",
                        "Aucune image de validation de ces classes : les confiances restent inchangées. Le seuil par défaut de Reco, 0,10, est souvent trop bas pour RF-DETR ; réglez-y plutôt 0,25 à 0,5."))
+    if panorama:
+        emit(localized(language,
+                       "Die Projektbilder sind Panoramen. Reco sieht nie das Panorama, sondern jede Kamera einzeln. Die Datei ist deshalb für Kamerabilder im Format 16:9 gebaut. Am besten trainierst du mit den einzelnen Kameravideos.",
+                       "The project images are panoramas. Reco never sees the panorama, it looks at each camera by itself. The file is therefore built for 16:9 camera images. It is best to train with the single camera videos.",
+                       "Las imágenes del proyecto son panorámicas. Reco nunca ve la panorámica, mira cada cámara por separado. Por eso el archivo está hecho para imágenes de cámara 16:9. Lo mejor es entrenar con los vídeos de cada cámara.",
+                       "Les images du projet sont des panoramas. Reco ne voit jamais le panorama, il regarde chaque caméra séparément. Le fichier est donc conçu pour des images de caméra 16:9. Le mieux est d’entraîner avec les vidéos de chaque caméra."))
     if aspect is not None and aspect_share < 0.9:
         other = round((1 - aspect_share) * 100)
         emit(localized(language,
@@ -6273,8 +6331,22 @@ def build_parser() -> argparse.ArgumentParser:
     reco_parser.add_argument("--package", required=True)
     reco_parser.add_argument("--classes", default="ball")
     reco_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
+    reco_parser.add_argument("--output", default="", help="write this file instead of one in exports/reco")
     reco_parser.add_argument("--raw-scores", action="store_true", help="keep the model's own confidences instead of fitting them to Reco's 0.10 threshold")
     reco_parser.set_defaults(func=export_reco)
+
+    view_parser = commands.add_parser("reco-view")
+    for name in ("--left", "--right", "--calibration", "--folder"):
+        view_parser.add_argument(name, required=True)
+    view_parser.add_argument("--file", action="append", required=True, help="a model file made by export-reco")
+    view_parser.add_argument("--mode", choices=list(reco_view.CONFIDENCE), default="field")
+    view_parser.add_argument("--start", type=float, default=0.0)
+    view_parser.add_argument("--length", type=float, default=25.0)
+    view_parser.add_argument("--every", type=int, default=reco_view.EVERY)
+    view_parser.add_argument("--offset", type=int, default=None)
+    view_parser.add_argument("--ffmpeg", default="", help="compare the sound of both videos with this program")
+    view_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
+    view_parser.set_defaults(func=watch_like_reco)
 
     package_parser = commands.add_parser("package")
     package_parser.add_argument("--project", required=True)
