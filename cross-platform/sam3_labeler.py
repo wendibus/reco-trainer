@@ -302,8 +302,11 @@ BALL_ASPECT = (0.5, 2.0)
 BALL_TO_PERSON = 0.6  # a ball is at most this share of a typical person's height
 SURE_BALL = 0.8  # the detector's own ball from this confidence on is kept whatever its size
 BALL_MAX_AREA = 0.02  # without people to compare with: share of the searched area
-GIANT_PERSON = 2.5  # a wide "person" this many times the typical height is a group or the stands
-GROUP_ASPECT = 1.6  # ... only boxes flatter than this (height / width): a near player stays tall
+GIANT_PERSON = 2.5  # a wide "person" this many times the typical height may be a group or the stands
+GROUP_ASPECT = 1.6  # ... boxes flatter than this (height / width) are, if other people are found in them
+STANDS_ASPECT = 0.9  # ... and flatter than this in any case. A camera high up with a wide-angle lens sees near
+# players from above, down to 0.96: the shape alone must not decide above this value.
+GROUP_MEMBER = 0.5  # someone in a group is at least this share of its height; people far behind are smaller
 
 
 def median(values: list[float]) -> float:
@@ -321,7 +324,20 @@ def plausible(detections: list[tuple[Box, float, str]], width: int, height: int)
     typical = median(people) if len(people) >= 3 else None
     # In a wide-angle shot people near the camera are many times the size of those far away, so a
     # ball is compared with the tallest person, not with the typical one.
-    upright = [size(box)[1] for box, _score, category in detections if category in PERSON_CATEGORIES and GROUP_ASPECT <= size(box)[1] / size(box)[0] <= PERSON_ASPECT[1]]
+    def group(box: Box) -> bool:
+        w, h = size(box)
+        if not typical or h <= GIANT_PERSON * typical or h / w >= GROUP_ASPECT:
+            return False
+        if h / w < STANDS_ASPECT:
+            return True
+        members = [
+            other for other, _score, category in detections
+            if category in PERSON_CATEGORIES and other is not box and size(other)[0] < w and GROUP_MEMBER * h <= size(other)[1] <= h * 1.05
+            and box[0] <= (other[0] + other[2]) / 2 <= box[2] and box[1] <= (other[1] + other[3]) / 2 <= box[3]
+        ]
+        return len(members) >= 2
+
+    upright = [size(box)[1] for box, _score, category in detections if category in PERSON_CATEGORIES and PERSON_ASPECT[0] <= size(box)[1] / size(box)[0] <= PERSON_ASPECT[1] and not group(box)]
     tallest = max(upright) if len(people) >= 3 and upright else None
     kept = []
     for box, score, category in detections:
@@ -329,7 +345,7 @@ def plausible(detections: list[tuple[Box, float, str]], width: int, height: int)
         if category in PERSON_CATEGORIES:
             if not PERSON_ASPECT[0] <= h / w <= PERSON_ASPECT[1]:
                 continue
-            if typical and h > GIANT_PERSON * typical and h / w < GROUP_ASPECT:
+            if group(box):
                 continue
         elif category in SMALL_CATEGORIES:
             if not BALL_ASPECT[0] <= h / w <= BALL_ASPECT[1]:

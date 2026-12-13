@@ -91,11 +91,13 @@ class GeometryTests(unittest.TestCase):
     def test_plausibility_drops_impossible_boxes(self):
         people = [((x, 100, x + 20, 160), 0.9, "player") for x in (0, 50, 100, 150)]
         lying = ((300, 100, 400, 120), 0.9, "player")
-        giant = ((480, 0, 640, 170), 0.9, "player")  # a wide box far taller than everyone: a group
+        giant = ((480, 0, 640, 170), 0.9, "player")  # a wide box far taller than everyone, with people in it: a group
+        members = [((490, 60, 530, 155), 0.8, "player"), ((570, 60, 610, 155), 0.8, "player")]
         small_ball = ((200, 150, 210, 160), 0.5, "ball")
-        huge_ball = ((220, 100, 270, 150), 0.5, "ball")
-        kept, dropped = sam3_labeler.plausible([*people, lying, giant, small_ball, huge_ball], 640, 360)
+        huge_ball = ((220, 100, 290, 170), 0.5, "ball")
+        kept, dropped = sam3_labeler.plausible([*people, lying, giant, *members, small_ball, huge_ball], 640, 360)
         self.assertEqual(dropped, 3)
+        self.assertNotIn(giant, kept)
         self.assertIn(small_ball, kept)
         self.assertNotIn(huge_ball, kept)
         # Without people to compare with, a ball may cover at most 2 % of the area.
@@ -111,6 +113,15 @@ class GeometryTests(unittest.TestCase):
         self.assertIn(near, kept)
         self.assertNotIn(group, kept)
         self.assertIn(near_ball, kept)
+
+    def test_a_near_player_seen_from_above_is_not_a_group(self):
+        far = [((x, 100, x + 30, 177), 0.8, "player") for x in (0, 60, 120, 180, 240)]
+        near = ((600, 500, 817, 776), 0.97, "player")  # height / width 1.27
+        behind = [((620, 510, 650, 587), 0.8, "player"), ((700, 510, 730, 587), 0.8, "player")]  # small: far away, not members
+        kept, dropped = sam3_labeler.plausible([*far, near, *behind], 3278, 2355)
+        self.assertEqual(dropped, 0)
+        flat = ((600, 500, 930, 776), 0.8, "player")  # 0.84: the stands
+        self.assertNotIn(flat, sam3_labeler.plausible([*far, flat], 3278, 2355)[0])
 
     def test_models_and_thresholds(self):
         with mock.patch.dict(os.environ, {"RECO_SAM3_BACKEND": "mlx", "RECO_SAM3_MODEL": ""}):
