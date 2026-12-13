@@ -619,6 +619,19 @@ export function useTrainer() {
     try { setAddingVideos({ ...(await post('/api/ml-labeling/select', { sport, pick })) as unknown as MlLabelingInfo, pick }); }
     catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
   }
+  const [removedVideo, setRemovedVideo] = useState<string | null>(null);
+  useEffect(() => { setRemovedVideo(null); }, [worker?.selectedFolder]);
+  /** All images of a video leave the project; the last one removed can be brought back. */
+  async function removeVideo(name: string, videoIDs: string[]) {
+    await post('/api/remove-video', { videoIDs });
+    setSelectedFrameID(null); setSelectedAnnotationID(null); setHistory([]); setFuture([]);
+    setRemovedVideo(name);
+  }
+  async function restoreVideo() {
+    try { await post('/api/restore-video'); }
+    catch (error) { setWorker((current) => current ? { ...current, error: error instanceof Error ? error.message : String(error) } : current); }
+    setRemovedVideo(null);
+  }
   /** True when the file has moved and the user has to point at it first. */
   async function moreImages(videoID: string, count: number, locate: boolean) {
     return Boolean((await post('/api/more-images', { videoID, count, locate }) as { needsFile?: boolean }).needsFile);
@@ -886,7 +899,7 @@ export function useTrainer() {
     framesPerVideo, framesReady, ft, future, gesture, h, hardwareText, hintsEnabled, history, hubOpen, hubSharing,
     incompleteIds, independentCandidates, isFlaggedForReview, isWorking, jumpToPendingAuto, labelRest, labelStyle,
     language, languagePromptOpen, listedFrames, mlLabeling, mode, modelSize, modelUi, movePointer, navFrames,
-    addVideos, openProject, moreImages, addingVideos, chooseNewVideos, setAddingVideos, chooseImport, importClasses, setImportClasses, navIndex, nextFlaggedAfter, onboardingChoiceOpen, openMlLabeling, pan, pendingAutoFrames, platform,
+    addVideos, removedVideo, removeVideo, restoreVideo, openProject, moreImages, addingVideos, chooseNewVideos, setAddingVideos, chooseImport, importClasses, setImportClasses, navIndex, nextFlaggedAfter, onboardingChoiceOpen, openMlLabeling, pan, pendingAutoFrames, platform,
     post, preparePreview, projectClasses, px, recoExportOpen, redo, refine, refreshStatus, rejectAutomatic,
     removableUnlabelled, removeFieldGeometry, removeFrame, removeSelected, removeUnlabelledFrames,
     revealTrainingFolder, reviewCandidate, reviewFlagLabel, reviewProposal, reviewing, rl, runML, samVotes,

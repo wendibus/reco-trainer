@@ -65,6 +65,55 @@ class ProjectListTests(unittest.TestCase):
         (self.base / "app" / "projects.json").write_text("broken")
         self.assertEqual(project_store.recent_projects(None), [])
 
+    def test_a_removed_video_comes_back_with_its_work(self):
+        self.worker.new_project({"name": "Cup", "sport": "handball"})
+        root = self.worker.STATE.project_root
+        (root / "frames").mkdir(exist_ok=True)
+        (root / "dataset" / "train").mkdir(parents=True)
+        (root / "benchmarks").mkdir(exist_ok=True)
+        frames = []
+        for index, video in enumerate(("a", "b", "b", "c")):
+            (root / "frames" / f"{index}.jpg").write_bytes(bytes([index]))
+            (root / "dataset" / "train" / f"{index}.jpg").write_bytes(b"x")
+            frames.append({"id": str(index), "relativePath": f"frames/{index}.jpg", "videoID": video, "videoName": f"{video}.mp4", "timestamp": index, "annotations": [{"id": "box"}], **({"heldOut": True} if video == "c" else {})})
+        film = self.base / "b.mp4"
+        film.write_bytes(b"film")
+        project = {**self.worker.STATE.project, "frames": frames, "videoSources": {"a": "/x/a.mp4", "b": str(film)}, "videoRoles": {"b": "test"}, "fieldGeometries": {"a.mp4": {"corners": 1}, "b.mp4": {"corners": 2}}, "unknown": 1}
+        project_store.atomic_json(root / "project.json", project)
+        self.worker.STATE.update(project=project)
+        (root / "benchmarks" / "ground-truth.json").write_text("{}")
+
+        project_store.remove_video({"videoIDs": ["b"]})
+        left = project_store.load_project(root)
+        self.assertEqual([frame["id"] for frame in left["frames"]], ["0", "3"])
+        self.assertEqual((left["videoSources"], left["videoRoles"], left["fieldGeometries"], left["unknown"]), ({"a": "/x/a.mp4"}, {}, {"a.mp4": {"corners": 1}}, 1))
+        self.assertEqual(sorted(path.name for path in (root / "frames").iterdir()), ["0.jpg", "3.jpg"])
+        self.assertFalse((root / "dataset" / "train" / "1.jpg").exists())
+        self.assertTrue((root / "benchmarks" / "ground-truth.json").is_file())
+        self.assertEqual(film.read_bytes(), b"film")
+
+        project_store.restore_video()
+        back = project_store.load_project(root)
+        self.assertEqual({key: value for key, value in back.items() if key != "updatedAt"}, {key: value for key, value in project.items() if key != "updatedAt"})
+        self.assertEqual((root / "frames" / "2.jpg").read_bytes(), bytes([2]))
+        self.assertFalse((root / "removed").exists())
+        with self.assertRaises(RuntimeError):
+            project_store.restore_video()
+
+        # The independent test changes: its reference is no longer valid.
+        project_store.remove_video({"videoIDs": ["c"]})
+        self.assertFalse((root / "benchmarks" / "ground-truth.json").exists())
+        for wrong in ({}, {"videoIDs": "b"}, {"videoIDs": ["nobody"]}):
+            with self.assertRaises(RuntimeError):
+                project_store.remove_video(wrong)
+        # Added again in the meantime: nothing is doubled or overwritten.
+        current = dict(self.worker.STATE.project)
+        current["frames"] = [*current["frames"], {"id": "new", "videoID": "c"}]
+        self.worker.STATE.update(project=current)
+        with self.assertRaises(RuntimeError):
+            project_store.restore_video()
+        self.assertTrue((root / "removed" / "frames" / "3.jpg").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

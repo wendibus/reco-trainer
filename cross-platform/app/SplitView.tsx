@@ -98,6 +98,7 @@ export function VideoRoles({ language, frames, splits, videoRoles, busy, onChang
 }
 
 export const splitText = TEXT;
+export const roleText = ROLE_TEXT;
 
 export function roleOf(splits: SplitPreview | null | undefined, frameId: string): SplitRole | null {
   return splits?.roles[frameId] ?? null;

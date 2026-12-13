@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 
 import field_geometry
@@ -216,3 +217,91 @@ def model_library_snapshot(root: Path | None) -> dict:
         item["testScore"] = score_metrics(item.get("testMetrics") or {})
     packages.sort(key=lambda item: (not item["isActive"], not item["isBest"], str(item.get("createdAt") or "")))
     return {"packages": packages, "activePackageID": active_id, "bestPackageID": best_id}
+
+
+# --- removing a video --------------------------------------------------------------------------
+
+def open_project() -> tuple[Path, dict]:
+    root, project = STATE.project_root, STATE.project
+    if root is None or project is None:
+        raise RuntimeError(localized("Kein lokales Projekt geöffnet.", "No local project is open.", "No hay ningún proyecto local abierto.", "Aucun projet local n’est ouvert."))
+    return root, project
+
+
+def remove_video(payload: dict) -> None:
+    """Takes all images of a video out of the project. They move to "removed" and can be brought back
+    until the next video is removed. The video file itself is never touched."""
+    root, project = open_project()
+    ids = payload.get("videoIDs")
+    wanted = {str(item) for item in ids} if isinstance(ids, list) else set()
+    frames = project.get("frames") or []
+    gone = [frame for frame in frames if str(frame.get("videoID")) in wanted]
+    if not gone:
+        raise RuntimeError(localized("Dieses Video ist nicht im Projekt.", "This video is not in the project.", "Este vídeo no está en el proyecto.", "Cette vidéo n’est pas dans le projet."))
+    frames_root = (root / "frames").resolve()
+    if any(frames_root not in (root / str(frame.get("relativePath", ""))).resolve().parents for frame in gone):
+        raise RuntimeError(localized("Ungültiger Frame-Pfad.", "Invalid frame path.", "Ruta de fotograma no válida.", "Chemin d’image non valide."))
+    kept = [frame for frame in frames if str(frame.get("videoID")) not in wanted]
+    names = {str(frame.get("videoName") or "") for frame in gone} - {str(frame.get("videoName") or "") for frame in kept}
+    changed = dict(project)
+    entry = {"frames": gone, "position": next(index for index, frame in enumerate(frames) if str(frame.get("videoID")) in wanted)}
+    for key, owners in (("videoSources", wanted), ("videoRoles", wanted), ("fieldGeometries", names)):
+        values = project.get(key)
+        if isinstance(values, dict):
+            entry[key] = {owner: value for owner, value in values.items() if owner in owners}
+            changed[key] = {owner: value for owner, value in values.items() if owner not in owners}
+    changed.update(frames=kept, updatedAt=utc_now())
+
+    backup_project(root, "video-entfernt")
+    removed = root / "removed"
+    shutil.rmtree(removed, ignore_errors=True)
+    (removed / "frames").mkdir(parents=True)
+    # In this order an interruption never leaves the project with images that are missing.
+    atomic_json(removed / "video.json", entry)
+    atomic_json(root / "project.json", changed)
+    STATE.update(project=changed)
+    for frame in gone:
+        image = root / str(frame["relativePath"])
+        if image.is_file():
+            shutil.move(str(image), str(removed / "frames" / image.name))
+        for split in ("train", "valid", "test"):
+            (root / "dataset" / split / image.name).unlink(missing_ok=True)
+    if any(frame.get("heldOut") for frame in gone):
+        for name in ("ground-truth.json", "latest.json"):  # the model test no longer matches its images
+            (root / "benchmarks" / name).unlink(missing_ok=True)
+    STATE.update(message=localized(
+        f"{len(gone)} Bilder aus dem Projekt entfernt. Das Video bleibt unverändert.", f"{len(gone)} images removed from the project. The video remains unchanged.",
+        f"{len(gone)} imágenes quitadas del proyecto. El vídeo no cambia.", f"{len(gone)} images retirées du projet. La vidéo reste inchangée.",
+    ))
+
+
+def restore_video() -> None:
+    """Brings the video removed last back, with its boxes, outline and role."""
+    root, project = open_project()
+    removed = root / "removed"
+    try:
+        entry = json.loads((removed / "video.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise RuntimeError(localized("Es gibt nichts wiederherzustellen.", "There is nothing to bring back.", "No hay nada que restaurar.", "Il n’y a rien à restaurer.")) from None
+    frames = project.get("frames") or []
+    if {str(frame.get("videoID")) for frame in entry["frames"]} & {str(frame.get("videoID")) for frame in frames}:
+        raise RuntimeError(localized("Dieses Video ist schon wieder im Projekt.", "This video is already back in the project.", "Este vídeo ya está de nuevo en el proyecto.", "Cette vidéo est déjà de retour dans le projet."))
+    for frame in entry["frames"]:
+        image = root / str(frame["relativePath"])
+        saved = removed / "frames" / image.name
+        if saved.is_file() and not image.exists():
+            shutil.move(str(saved), str(image))
+    back = [frame for frame in entry["frames"] if (root / str(frame["relativePath"])).is_file()]
+    changed = dict(project)
+    position = min(int(entry.get("position") or 0), len(frames))
+    changed.update(frames=[*frames[:position], *back, *frames[position:]], updatedAt=utc_now())
+    for key in ("videoSources", "videoRoles", "fieldGeometries"):
+        if entry.get(key):
+            changed[key] = {**entry[key], **(project.get(key) or {})}
+    backup_project(root, "video-zurueck")
+    atomic_json(root / "project.json", changed)
+    shutil.rmtree(removed, ignore_errors=True)
+    STATE.update(project=changed, message=localized(
+        f"{len(back)} Bilder sind wieder im Projekt.", f"{len(back)} images are back in the project.",
+        f"{len(back)} imágenes están de nuevo en el proyecto.", f"{len(back)} images sont de retour dans le projet.",
+    ))

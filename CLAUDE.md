@@ -51,6 +51,8 @@
 - The working folder is the project (header: `ProjectMenu`; list in `projects.json` in the app data folder, `project_store.py`). Videos
   can be anywhere and are never copied, changed or deleted: `videoSources` in project.json remembers where they were, `more-images`
   asks for the file when it has moved. The new interface has no "prepare/refresh"; the old one still has.
+- Removing a video (`remove_video` in `project_store.py`) moves its images to `removed/` in the project; `restore_video` brings the last
+  one back. The role per video (`videoRoles`) can be chosen on the video card and in the image list.
 - "Add videos" (`AddVideosDialog`, job `add-videos`) only takes images; labeling them is the next step.
 - Refreshing the working folder (`extract_project`) must keep every image somebody worked on and every other key of project.json.
   Boxes belong to a moment of the video, never to the n-th image.

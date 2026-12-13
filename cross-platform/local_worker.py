@@ -86,6 +86,8 @@ from project_store import (  # standard library only: project.json, classes, mod
     recent_folders,
     recent_projects,
     remember_project,
+    remove_video,
+    restore_video,
     SPORT_CATEGORIES,
     start_empty_project,
     tier_argument,
@@ -3240,6 +3242,11 @@ class Handler(BaseHTTPRequestHandler):
                 if STATE.busy:
                     raise RuntimeError(localized("Ein lokaler Vorgang läuft bereits.", "A local operation is already running.", "Ya hay una operación local en curso.", "Une opération locale est déjà en cours."))
                 remove_training_frame(payload)
+                self.json_response({"ok": True, "status": status_snapshot()})
+            elif self.path in {"/api/remove-video", "/api/restore-video"}:
+                if STATE.busy or JOBS.has_pending():
+                    raise RuntimeError(localized("Ein lokaler Vorgang läuft bereits.", "A local operation is already running.", "Ya hay una operación local en curso.", "Une opération locale est déjà en cours."))
+                remove_video(payload) if self.path == "/api/remove-video" else restore_video()
                 self.json_response({"ok": True, "status": status_snapshot()})
             elif self.path == "/api/remove-unlabelled-frames":
                 if STATE.busy:

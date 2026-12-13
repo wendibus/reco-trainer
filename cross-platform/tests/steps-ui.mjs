@@ -21,7 +21,8 @@ try {
   const frame = (id, annotations) => ({ id, relativePath: `${id}.svg`, videoID: 'vid', videoName: 'a.mp4', timestamp: 0, width: 800, height: 400, annotations });
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
-  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const more = [];
+  const second = { ...frame('three', [box('b3', 'ball', 0.9)]), videoID: 'second', videoName: 'b.mp4' };
+  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const more = [];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -32,6 +33,9 @@ try {
     if (path === '/api/ml-labeling/start') { started = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
     if (path === '/api/projects') return route.fulfill({ json: { home: '/home/Reco Trainer', projects: [{ id: 'now', name: 'Test', place: '/', current: true, missing: false, sport: 'basketball', images: 2 }, { id: 'away', name: 'Away', place: '/', current: false, missing: true, sport: null, images: 0 }, { id: 'hall', name: 'Hall', place: '/', current: false, missing: false, sport: 'handball', images: 7 }] } });
     if (path === '/api/open-project' || path === '/api/new-project') { opened.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
+    if (path === '/api/video-role') { const data = route.request().postDataJSON(); roles.push(data); state.videoRoles = { [data.videoID]: data.role }; return route.fulfill({ json: { status: state } }); }
+    if (path === '/api/remove-video') { removed.push(route.request().postDataJSON().videoIDs); state.frames = state.frames.filter((item) => item.videoID !== 'second'); return route.fulfill({ json: { status: state } }); }
+    if (path === '/api/restore-video') { removed.push('back'); state.frames = [...state.frames, second]; return route.fulfill({ json: { status: state } }); }
     if (path === '/api/working-videos') return route.fulfill({ json: { count: 2 } });
     if (path === '/api/more-images') { more.push(route.request().postDataJSON()); return route.fulfill({ json: { needsFile: more.length === 1 } }); }
     if (path === '/api/ml-labeling/select') picked = route.request().postDataJSON().pick;
@@ -104,6 +108,20 @@ try {
   await page.getByLabel('Name').fill('Cup'); await page.getByLabel(/^Sport/).selectOption('handball');
   await page.getByRole('button', { name: 'Create', exact: true }).click(); await page.locator('.new-project').waitFor({ state: 'detached' });
   assert.deepEqual(opened.map(([path, data]) => [path, data.id ?? data.name, data.sport]), [['/api/open-project', 'hall', undefined], ['/api/new-project', 'Cup', 'handball']]);
+
+  // One video: what it is used for, remove it, and bring it back.
+  state.frames = [...state.frames, second]; state.splits = { roles: { one: 'train', two: 'train', three: 'valid' }, counts: { train: 2, valid: 1, test: 0 }, problems: [] };
+  await page.reload();
+  const card = page.locator('.steps-card', { hasText: 'b.mp4' });
+  assert.match(await card.getByLabel('Use for').innerText(), /Automatic \(Validation\)/);
+  await card.getByLabel('Use for').selectOption('test');
+  for (let i = 0; i < 20 && !roles.length; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual([roles[0].videoID, roles[0].role], ['second', 'test']);
+  await card.getByRole('button', { name: 'Remove' }).click();
+  await page.getByText('Images leaving the project: 1. With labels: 1.').waitFor();
+  await page.locator('.remove-video button[type=submit]').click(); await card.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Undo' }).click(); await card.waitFor();
+  assert.deepEqual(removed, [['second'], 'back']);
 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Back to the previous interface' }).click();

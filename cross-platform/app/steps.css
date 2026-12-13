@@ -54,7 +54,13 @@ div.steps-add { cursor:default; padding:18px; text-align:center; }
 .steps-empty .steps-add { max-width:460px; margin:0 auto; }
 .steps-card { display:flex; flex-direction:column; border-radius:12px; overflow:hidden; background:var(--content); box-shadow:var(--card-shadow); }
 .steps-card .steps-video { flex:1; border-radius:0; box-shadow:none; }
-.steps-card .steps-link { align-self:flex-start; margin:0 14px 12px; }
+.steps-card-actions { display:flex; justify-content:space-between; gap:14px; padding:0 14px 10px; }
+.steps-role { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:0; padding:0 14px 6px; color:var(--label-2); font-size:13px; }
+.steps-role select { min-width:0; max-width:62%; min-height:30px; padding:2px 6px; border:1px solid var(--sep-strong); border-radius:7px; background:var(--content); color:var(--label); font:inherit; }
+.steps-undo { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:10px 16px; border-radius:12px; background:var(--content); box-shadow:var(--card-shadow); }
+.steps-undo span { overflow-wrap:anywhere; }
+.remove-video h2 { overflow-wrap:anywhere; }
+.remove-video .primary-button.danger { background:#c8281e; color:#fff; }
 .steps-offer { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:12px 16px; border-radius:12px; background:#f4b90a; color:#19191a; font-weight:600; }
 .steps-offer button { min-height:34px; padding:0 14px; border:0; border-radius:8px; background:#19191a; color:#fff; font-weight:600; }
 .steps-advanced .steps-actions { margin-top:12px; }
