@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 type Language = 'de' | 'en' | 'es' | 'fr';
 type Rect = [number, number, number, number]; // x0, y0, x1, y1 as fractions of the image
 
-export type MlLabelingVideo = { index: number; name: string; duration: number; width: number; height: number };
+export type MlLabelingVideo = { index: number; name: string; duration: number; width: number; height: number; known?: boolean };
 export type MlLabelingInfo = {
   folder: string; videos: MlLabelingVideo[]; categories: string[]; prompts: Record<string, string[]>;
   backend: 'mlx' | 'torch'; model: string; licenseAccepted: boolean; licenseUrl: string; maxImages: number; projectCreated?: boolean;

@@ -66,6 +66,7 @@ from ml_labeling import (  # standard library only: labeling with SAM 3, the own
     ml_labeling_info,
     ml_labeling_job,
     ML_LABELING_MAX_VIDEOS,
+    add_videos_job,
     ml_labeling_preview,
     sam3_license_accepted,
 )
@@ -3059,6 +3060,9 @@ class Handler(BaseHTTPRequestHandler):
                 if JOBS.has_pending():
                     raise RuntimeError(localized("Bitte warten, bis die laufenden Vorgänge beendet sind.", "Please wait until the running operations have finished.", "Espera a que terminen las operaciones en curso.", "Veuillez attendre la fin des opérations en cours."))
                 self.json_response({"ok": True, **ml_labeling_select(payload)})
+            elif self.path == "/api/add-videos/start":
+                job = JOBS.submit("add-videos", add_videos_job, payload)
+                self.json_response({"ok": True, "job": job})
             elif self.path == "/api/ml-labeling/start":
                 job = JOBS.submit("ml-labeling", ml_labeling_job, payload)
                 self.json_response({"ok": True, "job": job})

@@ -353,7 +353,7 @@ class LocalWorkerJobTests(unittest.TestCase):
         self.assertEqual(plan[0]["video"][0].name, "c.mp4")
         self.assertEqual(sum(item["count"] for item in plan if item["role"] == "train"), 40)
         self.assertEqual([item["count"] for item in plan if item["role"] == "train"], [10, 30])
-        self.assertTrue(all("section" not in item for item in plan))
+        self.assertTrue(all(item["section"][0] > 0 for item in plan))  # never the very first picture: often a title
 
     def test_quick_start_creates_the_project_and_test_images(self):
         worker = self.worker

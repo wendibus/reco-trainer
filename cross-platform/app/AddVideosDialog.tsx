@@ -1,0 +1,58 @@
+import { useState } from 'react';
+import type { MlLabelingInfo } from './MlLabelingDialog';
+import type { Language } from './useTrainer';
+
+const text = {
+  de: {
+    title: 'Videos hinzufügen', intro: 'Aus jedem Video werden Bilder geholt, gleichmäßig über die ganze Länge verteilt. Markiert werden sie danach im Schritt „Labeln“.',
+    known: 'Schon im Projekt', allKnown: 'Alle Videos aus diesem Ordner sind schon im Projekt.', count: 'Bilder je Video', total: (images: number) => `Zusammen ${images} Bilder`,
+    folder: 'Anderer Ordner', folderHint: 'Einen anderen Ordner mit Videos wählen.', cancel: 'Abbrechen', cancelHint: 'Schließen, ohne etwas hinzuzufügen.', add: 'Hinzufügen', addHint: 'Die Bilder aus den gewählten Videos holen.',
+  },
+  en: {
+    title: 'Add videos', intro: 'Images are taken from each video, evenly spread over its length. You label them afterwards in the “Label” step.',
+    known: 'Already in the project', allKnown: 'All videos from this folder are already in the project.', count: 'Images per video', total: (images: number) => `${images} images in total`,
+    folder: 'Other folder', folderHint: 'Choose another folder with videos.', cancel: 'Cancel', cancelHint: 'Close without adding anything.', add: 'Add', addHint: 'Take the images from the chosen videos.',
+  },
+  es: {
+    title: 'Añadir vídeos', intro: 'De cada vídeo se extraen imágenes repartidas por toda su duración. Después se etiquetan en el paso «Etiquetar».',
+    known: 'Ya está en el proyecto', allKnown: 'Todos los vídeos de esta carpeta ya están en el proyecto.', count: 'Imágenes por vídeo', total: (images: number) => `${images} imágenes en total`,
+    folder: 'Otra carpeta', folderHint: 'Elegir otra carpeta con vídeos.', cancel: 'Cancelar', cancelHint: 'Cerrar sin añadir nada.', add: 'Añadir', addHint: 'Extraer las imágenes de los vídeos elegidos.',
+  },
+  fr: {
+    title: 'Ajouter des vidéos', intro: 'Des images sont extraites de chaque vidéo, réparties sur toute sa durée. Tu les annotes ensuite à l’étape « Annoter ».',
+    known: 'Déjà dans le projet', allKnown: 'Toutes les vidéos de ce dossier sont déjà dans le projet.', count: 'Images par vidéo', total: (images: number) => `${images} images au total`,
+    folder: 'Autre dossier', folderHint: 'Choisir un autre dossier de vidéos.', cancel: 'Annuler', cancelHint: 'Fermer sans rien ajouter.', add: 'Ajouter', addHint: 'Extraire les images des vidéos choisies.',
+  },
+} satisfies Record<Language, unknown>;
+
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+/** New videos for the project: which ones and how many images. Labeling is the next step, not part of this. */
+export default function AddVideosDialog({ info, language, api, framesPerVideo, onFolder, onCancel, onAdd }: {
+  info: MlLabelingInfo; language: Language; api: string; framesPerVideo: number;
+  onFolder: () => void; onCancel: () => void; onAdd: (videos: number[], count: number) => void;
+}) {
+  const s = text[language];
+  const fresh = info.videos.filter((video) => !video.known);
+  const [chosen, setChosen] = useState<number[]>(() => fresh.map((video) => video.index));
+  const [count, setCount] = useState(String(framesPerVideo));
+  const images = Math.min(5000, Math.max(4, Math.round(Number(count)) || 4));
+
+  return <div className="walkthrough-backdrop" role="presentation">
+    <form className="onnx-dialog add-videos" role="dialog" aria-modal="true" aria-labelledby="add-videos-title" onKeyDown={(event) => { if (event.key === 'Escape') onCancel(); }} onSubmit={(event) => { event.preventDefault(); onAdd(chosen, images); }}>
+      <h2 id="add-videos-title">{s.title}</h2>
+      <p>{fresh.length ? s.intro : s.allKnown}</p>
+      <ul>{info.videos.map((video) => <li key={video.index} className={video.known ? 'known' : ''}><label>
+        <input type="checkbox" checked={chosen.includes(video.index)} disabled={video.known} onChange={(event) => setChosen((current) => event.target.checked ? [...current, video.index] : current.filter((index) => index !== video.index))} />
+        <img src={`${api}/api/ml-labeling/preview?video=${video.index}&at=0.50`} alt="" loading="lazy" />
+        <span><strong>{video.name}</strong><small>{video.known ? s.known : clock(video.duration)}</small></span>
+      </label></li>)}</ul>
+      {fresh.length > 0 && <label className="add-videos-count">{s.count}<input type="number" min={4} max={5000} value={count} onChange={(event) => setCount(event.target.value)} onBlur={() => setCount(String(images))} /><small role="status">{s.total(images * chosen.length)}</small></label>}
+      <div className="onnx-actions">
+        <button data-hint={s.folderHint} type="button" className="secondary-button add-videos-folder" onClick={onFolder}>{s.folder}</button>
+        <button data-hint={s.cancelHint} type="button" className="secondary-button" onClick={onCancel}>{s.cancel}</button>
+        <button data-hint={s.addHint} type="submit" className="primary-button" disabled={!chosen.length}>{s.add}</button>
+      </div>
+    </form>
+  </div>;
+}

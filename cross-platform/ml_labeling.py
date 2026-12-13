@@ -170,6 +170,82 @@ def ml_labeling_extractors(root: Path) -> tuple[str | None, Path | None]:
     return ffmpeg, apple_extractor
 
 
+def video_key(video: Path) -> str:
+    return hashlib.sha256(str(video).encode("utf-8")).hexdigest()[:12]
+
+
+def add_videos_job(payload: dict) -> None:
+    """Take images from the chosen videos (ML_LABELING) into the project, nothing else: they are
+    labelled afterwards like every other image. Named as "Prepare working folder" names them."""
+    written: list[Path] = []
+    try:
+        root = STATE.project_root
+        if root is None or STATE.project is None:
+            raise RuntimeError(localized("Zuerst ein Trainingsprojekt öffnen.", "Open a training project first.", "Primero abre un proyecto de entrenamiento.", "Ouvrez d’abord un projet d’entraînement."))
+        known = {str(frame.get("videoID")) for frame in STATE.project.get("frames") or []}
+        indices = payload.get("videos") if isinstance(payload.get("videos"), list) else []
+        videos = [info for info in (ml_labeling_video(index) for index in dict.fromkeys(indices)) if video_key(info[0]) not in known]
+        if not videos:
+            raise RuntimeError(localized("Diese Videos sind schon im Projekt.", "These videos are already in the project.", "Estos vídeos ya están en el proyecto.", "Ces vidéos sont déjà dans le projet."))
+        try:
+            count = max(4, min(5000, int(payload.get("framesPerVideo") or 60)))
+        except (TypeError, ValueError):
+            count = 60
+        STATE.update(operation="extracting", busy=True, progress=0.0, error=None, log=[], detail=None, stage=None)
+        ffmpeg, apple_extractor = ml_labeling_extractors(root)
+        frames_dir = root / "frames"
+        frames_dir.mkdir(parents=True, exist_ok=True)
+        started, total = time.time(), len(videos) * count
+        new_frames: list[dict] = []
+        for position, (video, duration, width, height) in enumerate(videos, start=1):
+            raise_if_cancelled()
+            done_before, key = len(new_frames), video_key(video)
+
+            def report(done: int, position=position, video=video, done_before=done_before) -> None:
+                STATE.update(progress=min(0.99, ((position - 1) * count + done) / total), detail={"phase": "extract", "videoIndex": position, "videoCount": len(videos), "videoName": video.name, "framesDone": done_before + done, "framesTarget": total, "startedAt": started})
+
+            section = even_section(0.0, max(duration, 1.0), count)
+            STATE.update(message=localized(f"Hole Bilder aus {video.name}", f"Taking images from {video.name}", f"Extrayendo imágenes de {video.name}", f"Extraction des images de {video.name}"))
+            report(0)
+            try:
+                generated, rate, out_width, out_height = extract_frames_for_video(
+                    video, duration, width, height, count, frames_dir, key, ffmpeg, apple_extractor,
+                    localized("Bildextraktion fehlgeschlagen", "Image extraction failed", "La extracción de imágenes falló", "L’extraction des images a échoué"),
+                    on_frames=report, section=section,
+                )
+            finally:
+                written += frames_dir.glob(f"{key}-*.jpg")
+            new_frames += [{
+                "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}:{index}")), "relativePath": f"frames/{path.name}", "videoID": key, "videoName": video.name,
+                "timestamp": min(section[0] + (index - 1) / rate, duration), "width": out_width, "height": out_height, "annotations": [],
+            } for index, path in enumerate(generated, start=1)]
+        raise_if_cancelled()
+        if not new_frames:
+            raise RuntimeError(localized("Aus den Videos ließen sich keine Bilder lesen.", "No images could be read from the videos.", "No se pudieron leer imágenes de los vídeos.", "Aucune image n’a pu être lue dans les vidéos."))
+        backup_project(root, "videos")
+        project = load_project(root) or STATE.project
+        project["frames"] = [*project.get("frames", []), *new_frames]
+        project["updatedAt"] = utc_now()
+        atomic_json(root / "project.json", project)
+        written = []
+        STATE.update(project=project, operation="ready", busy=False, progress=1.0, detail=None, message=localized(
+            f"{len(new_frames)} Bilder aus {len(videos)} Videos hinzugefügt.", f"{len(new_frames)} images from {len(videos)} videos added.",
+            f"{len(new_frames)} imágenes de {len(videos)} vídeos añadidas.", f"{len(new_frames)} images de {len(videos)} vidéos ajoutées.",
+        ))
+    except OperationCancelled:
+        STATE.update(operation="cancelled", busy=False, progress=0.0, detail=None, error=None, message=localized(
+            "Abgebrochen. Das Projekt ist unverändert.", "Cancelled. The project is unchanged.", "Cancelado. El proyecto no ha cambiado.", "Annulé. Le projet est inchangé.",
+        ))
+    except Exception as error:
+        STATE.append_log(str(error))
+        STATE.update(operation="error", busy=False, detail=None, error=str(error), message=localized(
+            "Videos konnten nicht hinzugefügt werden.", "The videos could not be added.", "No se pudieron añadir los vídeos.", "Les vidéos n’ont pas pu être ajoutées.",
+        ))
+    finally:
+        for path in written:
+            path.unlink(missing_ok=True)
+
+
 def ml_labeling_info() -> dict:
     """What the labeling dialog offers: the chosen videos (if any), the images already in the project,
     the classes, and which of the three methods this computer and project have."""
@@ -179,9 +255,10 @@ def ml_labeling_info() -> dict:
     sport = str(project.get("sport") or "basketball")
     frames = [frame for frame in project.get("frames") or [] if not frame.get("emptyConfirmed")]
     trained = trained_classes(root, project)
+    known = {str(frame.get("videoID")) for frame in project.get("frames") or []}
     return {
         "folder": str(ML_LABELING["folder"] or ""),
-        "videos": [{"index": index, "name": video.name, "duration": duration, "width": width, "height": height} for index, (video, duration, width, height) in enumerate(ML_LABELING["videos"])],
+        "videos": [{"index": index, "name": video.name, "duration": duration, "width": width, "height": height, "known": video_key(video) in known} for index, (video, duration, width, height) in enumerate(ML_LABELING["videos"])],
         "images": {
             "all": len(frames), "unlabelled": sum(1 for frame in frames if not frame.get("annotations")),
             "candidates": sum(1 for frame in frames if frame.get("reviewStatus") == "candidate"),
@@ -298,6 +375,14 @@ def test_images(count: int) -> int:
     return max(10, min(150, round(count * 0.2))) if count > 0 else 0
 
 
+def even_section(start: float, length: float, count: int) -> tuple[float, float, float]:
+    """`count` images evenly spread over a part of a video, each near the middle of its share: the
+    very first picture of a video is often black or a title. (0.4, not 0.5: ffmpeg's fps filter rounds
+    and would drop the last image.)"""
+    rate = count / length
+    return start + 0.4 / rate, length - 0.4 / rate, rate
+
+
 def ml_labeling_plan(chosen: list[tuple], count: int, tests: int) -> list[dict]:
     """What to extract from which video. Training images are spread over the videos by length.
     Test images come from a video of their own when there are two or more (the last one chosen),
@@ -305,7 +390,7 @@ def ml_labeling_plan(chosen: list[tuple], count: int, tests: int) -> list[dict]:
     plan: list[dict] = []
     if tests and len(chosen) >= 2:
         train_videos, test_video = chosen[:-1], chosen[-1]
-        plan.append({"video": test_video, "count": tests, "role": "test"})
+        plan.append({"video": test_video, "count": tests, "role": "test", "section": even_section(0.0, max(test_video[1], 1.0), tests)})
     else:
         train_videos, test_video = chosen, None
     total = sum(max(item[1], 1.0) for item in train_videos)
@@ -316,16 +401,16 @@ def ml_labeling_plan(chosen: list[tuple], count: int, tests: int) -> list[dict]:
         remaining -= share
         if share <= 0:
             continue
-        entry = {"video": item, "count": share, "role": "train"}
+        entry = {"video": item, "count": share, "role": "train", "section": even_section(0.0, max(item[1], 1.0), share)}
         if tests and test_video is None:
             duration = max(item[1], 1.0)
-            entry["section"] = (0.0, duration * 0.8, share / (duration * 0.8))
+            entry["section"] = even_section(0.0, duration * 0.8, share)
         plan.append(entry)
     if tests and test_video is None and train_videos:
         item = train_videos[0]
         duration = max(item[1], 1.0)
         start, length = duration * 0.85, duration * 0.15
-        plan.append({"video": item, "count": tests, "role": "test", "section": (start, length, tests / length)})
+        plan.append({"video": item, "count": tests, "role": "test", "section": even_section(start, length, tests)})
     return [entry for entry in plan if entry["count"] > 0]
 
 

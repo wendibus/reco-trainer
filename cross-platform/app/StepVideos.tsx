@@ -5,7 +5,7 @@ import type { StepProps } from './StepsView';
 /** Step 1: the videos of the project with their field outline. */
 export default function StepVideos({ trainer, go }: StepProps) {
   const {
-    chooseImport, api, at, chooseFolder, chooseMlLabelingVideos, clampFrames, fieldFor, folderName, frames, framesPerVideo, framesReady, ft, h, isWorking, language,
+    chooseImport, api, at, chooseFolder, chooseNewVideos, clampFrames, fieldFor, folderName, frames, framesPerVideo, framesReady, ft, h, isWorking, language,
     preparePreview, runML, setFieldEditorOpen, setFramesPerVideo, setSelectedFrameID, sport, startIndependentValidation, t, videoNames,
     withFieldOffer, worker, workerOnline, x,
   } = trainer;
@@ -51,7 +51,7 @@ export default function StepVideos({ trainer, go }: StepProps) {
             <span className="steps-video-text"><strong>{name || x.fieldSet}</strong><small>{s.images(own.length)}</small><em className={outline ? '' : 'missing'}>{outline ? s.fieldOk : s.fieldMissing}</em></span>
           </button></li>;
         })}
-        <li><button data-hint={s.addVideosHint} type="button" className="steps-add" onClick={() => void chooseMlLabelingVideos()} disabled={!workerOnline || isWorking}><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M17 3v28M3 17h28" stroke="currentColor" strokeWidth="4" /></svg><strong>{s.addVideos}</strong><small>{s.addVideosHint}</small></button></li>
+        <li><button data-hint={s.addVideosHint} type="button" className="steps-add" onClick={() => void chooseNewVideos()} disabled={!workerOnline || isWorking}><svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true"><path d="M17 3v28M3 17h28" stroke="currentColor" strokeWidth="4" /></svg><strong>{s.addVideos}</strong><small>{s.addVideosHint}</small></button></li>
       </ul>
       <details className="steps-advanced" open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}><summary>{s.advanced}</summary>
         {count}

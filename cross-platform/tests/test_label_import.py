@@ -454,6 +454,41 @@ class RefreshKeepsFramesOfMissingVideosTests(unittest.TestCase):
         finally:
             local_worker.STATE.update(**before)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg is not installed")
+    def test_added_videos_bring_images_to_label_and_only_once(self):
+        local_worker = load_module("label_import_local_worker_add", ROOT / "local_worker.py")
+        import ml_labeling
+        before = {name: getattr(local_worker.STATE, name) for name in ("selected_folder", "project_root", "project", "operation", "busy", "error", "message", "progress")}
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                root, videos = Path(temporary) / "project", Path(temporary) / "new"
+                (root / "frames").mkdir(parents=True)
+                videos.mkdir()
+                for name in ("a", "b"):
+                    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=6", "-pix_fmt", "yuv420p", str(videos / f"{name}.mp4")], check=True)
+                project = {"sport": "basketball", "frames": [{"id": "old", "relativePath": "frames/old.jpg", "videoID": "old", "annotations": [{"category": "ball"}]}]}
+                ml_worker.atomic_json(root / "project.json", project)
+                local_worker.STATE.update(selected_folder=Path(temporary), project_root=root, project=project, error=None)
+                with unittest.mock.patch.dict(_os.environ, {"RECO_ML_LABELING_FOLDER": str(videos)}):
+                    info = local_worker.ml_labeling_select({})
+                self.assertEqual([video["known"] for video in info["videos"]], [False, False])
+                with unittest.mock.patch.object(ml_labeling, "raise_if_cancelled", side_effect=[None, ml_labeling.OperationCancelled()]):
+                    ml_labeling.add_videos_job({"videos": [0, 1], "framesPerVideo": 5})
+                self.assertEqual((local_worker.STATE.operation, list((root / "frames").iterdir())), ("cancelled", []))
+                for indices in ([0], [0, 1], [1]):
+                    ml_labeling.add_videos_job({"videos": indices, "framesPerVideo": 5})
+                self.assertEqual(local_worker.STATE.operation, "error")  # nothing new the third time
+                frames = ml_worker.load_json(root / "project.json")["frames"]
+                self.assertEqual([frame["videoName"] for frame in frames[1:]], ["a.mp4"] * 5 + ["b.mp4"] * 5)
+                self.assertEqual(frames[0], project["frames"][0])
+                # Near the middle of each share: second 0 is often black or a title.
+                self.assertEqual([round(frame["timestamp"], 1) for frame in frames[1:6]], [0.5, 1.7, 2.9, 4.1, 5.3])
+                self.assertTrue(all((root / frame["relativePath"]).is_file() and not frame["annotations"] and "reviewStatus" not in frame for frame in frames[1:]))
+                self.assertEqual([video["known"] for video in ml_labeling.ml_labeling_info()["videos"]], [True, True])
+        finally:
+            ml_labeling.ML_LABELING.update(folder=None, videos=[])
+            local_worker.STATE.update(**before)
+
     def test_a_video_prepared_with_the_same_count_is_reused(self):
         local_worker = load_module("label_import_local_worker_reuse", ROOT / "local_worker.py")
         with tempfile.TemporaryDirectory() as temporary:

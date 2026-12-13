@@ -685,3 +685,14 @@ button:disabled[data-hint] { pointer-events:none; }
 .import-classes-list select { width:100%; min-height:34px; padding:5px 8px; border:1px solid rgba(128,128,128,.45); border-radius:7px; font:inherit; background:transparent; color:inherit; }
 .import-classes summary { cursor:pointer; padding:8px 2px; font-size:13px; }
 .import-classes details > label { margin-top:8px; }
+/* Adding videos in the four-step interface. */
+.add-videos { max-height:calc(100vh - 48px); overflow:auto; }
+.add-videos ul { list-style:none; margin:0; padding:0; max-height:46vh; overflow:auto; }
+.add-videos li { border-top:1px solid rgba(128,128,128,.22); }
+.add-videos li label { display:grid; grid-template-columns:20px 112px minmax(0,1fr); align-items:center; gap:12px; padding:8px 2px; cursor:pointer; }
+.add-videos li.known label { cursor:default; opacity:.55; }
+.add-videos li input { width:17px; height:17px; padding:0; }
+.add-videos li img { width:112px; height:50px; object-fit:cover; border-radius:5px; background:rgba(128,128,128,.2); }
+.add-videos li strong { display:block; overflow-wrap:anywhere; font-size:14px; }
+.add-videos .add-videos-count { grid-template-columns:auto 96px 1fr; align-items:center; gap:10px; font-size:14px; }
+.add-videos .add-videos-folder { margin-right:auto; }

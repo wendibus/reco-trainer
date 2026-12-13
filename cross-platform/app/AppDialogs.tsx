@@ -1,3 +1,4 @@
+import AddVideosDialog from './AddVideosDialog';
 import ImportClassesDialog from './ImportClassesDialog';
 import { HintLayer } from './HintLayer';
 import { CURRENT_VERSION, type Language, type Trainer } from './useTrainer';
@@ -41,6 +42,7 @@ export default function AppDialogs({ trainer }: { trainer: Trainer }) {
     {importClasses && <ImportClassesDialog info={importClasses} language={language} categoryName={categoryName} onCancel={() => setImportClasses(null)} onImport={(path, payload) => { setImportClasses(null); void runML(path, { ...payload, sport: trainer.sport }); }} />}
     {recoExportOpen && <RecoExportDialog language={language} packages={worker?.modelLibrary?.packages ?? []} categoryName={categoryName} onCancel={() => setRecoExportOpen(false)} onExport={(packageID, classes) => { setRecoExportOpen(false); void runML('/api/export-reco', { packageID, classes }); }} />}
     {whatsNewOpen && <WhatsNew language={language} version={CURRENT_VERSION} onClose={closeWhatsNew} />}
+    {trainer.addingVideos && <AddVideosDialog key={trainer.addingVideos.folder} info={trainer.addingVideos} language={language} api={api} framesPerVideo={trainer.framesPerVideo} onFolder={() => void trainer.chooseNewVideos()} onCancel={() => trainer.setAddingVideos(null)} onAdd={(videos, count) => void trainer.addVideos(videos, count)} />}
     {mlLabeling && <MlLabelingDialog key={mlLabeling.folder} language={language} api={api} info={mlLabeling} categoryName={categoryName} onChooseFolder={chooseMlLabelingVideos} onCancel={() => setMlLabeling(null)} onStart={startMlLabeling} />}
     {fieldOffer && <FieldOfferDialog language={language} onCancel={() => setFieldOffer(null)} onSetField={() => { setFieldOffer(null); setFieldEditorOpen(true); }} onContinue={() => { const start = fieldOffer; setFieldOffer(null); setFieldOfferSkipped(true); start(); }} />}
     {fieldEditorOpen && fieldFrame && <FieldGeometryEditor key={fieldFrame.videoName} language={language} api={api} frame={fieldFrame} existing={fieldFor(fieldFrame.videoName)} videoCount={videoNames.length} onSave={saveFieldGeometry} onRemove={removeFieldGeometry} onCancel={() => setFieldEditorOpen(false)} />}

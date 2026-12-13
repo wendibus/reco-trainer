@@ -21,7 +21,7 @@ try {
   const frame = (id, annotations) => ({ id, relativePath: `${id}.svg`, videoName: 'a.mp4', timestamp: 0, width: 800, height: 400, annotations });
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
-  let started = null; let imported = null;
+  let started = null; let imported = null; let added = null;
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -30,6 +30,8 @@ try {
     if (path === '/api/annotations') { const data = route.request().postDataJSON(); state.frames.find((item) => item.id === data.frameId).annotations = data.annotations; return route.fulfill({ json: { status: state } }); }
     if (path === '/api/ml-labeling/info') return route.fulfill({ json: { folder: '', videos: [], categories: ['ball', 'player', 'referee', 'hoop'], prompts: { ball: ['basketball'] }, images: { all: 2, unlabelled: 0, candidates: 0 }, trainedClasses: ['ball'], tier: 'strong', mlReady: true, licenseAccepted: true, vlmModels: ['qwen'], maxImages: 100 } });
     if (path === '/api/ml-labeling/start') { started = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
+    if (path === '/api/ml-labeling/select') return route.fulfill({ json: { folder: '/new', videos: [{ index: 0, name: 'old.mp4', duration: 60, width: 800, height: 400, known: true }, { index: 1, name: 'b.mp4', duration: 75, width: 800, height: 400 }, { index: 2, name: 'c.mp4', duration: 75, width: 800, height: 400 }] } });
+    if (path === '/api/add-videos/start') { added = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
     if (path === '/api/import-classes') return route.fulfill({ json: { kind: 'onnx', fileName: 'hoops.onnx', inputSize: 1280, license: '', categories: ['ball', 'player', 'referee', 'hoop'], classes: [{ name: 'Basketball', suggested: 'ball' }, { name: 'Fan', suggested: null }, { name: 'shooter', suggested: null }] } });
     if (path === '/api/import-onnx') { imported = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
     return route.fulfill({ json: {} });
@@ -64,6 +66,14 @@ try {
   // Shortcuts of the picture editor must not change boxes outside "All images".
   await step(0); await page.keyboard.press('Delete'); await page.keyboard.press('2'); await page.waitForTimeout(200);
   assert.equal(state.frames[0].annotations.length, 1);
+
+  // Adding videos only takes images: no search terms, no area, and no video twice.
+  await page.locator('.steps-add').click();
+  assert.equal(await page.locator('.add-videos li.known input').isDisabled(), true);
+  await page.getByLabel(/c\.mp4/).uncheck(); await page.locator('.add-videos-count input').fill('40');
+  await page.locator('.add-videos button[type=submit]').click();
+  for (let i = 0; i < 20 && !added; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual([added?.videos, added?.framesPerVideo], [[1], 40]);
 
   // A foreign model: its names are matched with ours while importing, the rest is left out.
   await step(3); await page.getByRole('button', { name: 'My models' }).click();

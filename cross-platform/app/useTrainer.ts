@@ -214,6 +214,7 @@ export function useTrainer() {
   // Before pre-labelling: offer to set the field boundary first when there is none yet (once per session).
   const [fieldOffer, setFieldOffer] = useState<null | (() => void)>(null);
   const [fieldOfferSkipped, setFieldOfferSkipped] = useState(false);
+  const [addingVideos, setAddingVideos] = useState<MlLabelingInfo | null>(null);
   const [mlLabeling, setMlLabeling] = useState<MlLabelingInfo | null>(null);
   const [workspaceView, setWorkspaceView] = useState<'training' | 'benchmark' | 'simulation' | 'augment'>('training');
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
@@ -598,6 +599,15 @@ export function useTrainer() {
     try { setMlLabeling((await post(framesReady ? '/api/ml-labeling/info' : '/api/ml-labeling/select', { sport })) as unknown as MlLabelingInfo); }
     catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
   }
+  /** Four-step interface: pick a folder, then which videos and how many images. */
+  async function chooseNewVideos() {
+    try { setAddingVideos((await post('/api/ml-labeling/select', { sport })) as unknown as MlLabelingInfo); }
+    catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
+  }
+  async function addVideos(videos: number[], count: number) {
+    setAddingVideos(null);
+    await runML('/api/add-videos/start', { videos, framesPerVideo: count });
+  }
   async function chooseMlLabelingVideos() {
     try { setMlLabeling((await post('/api/ml-labeling/select', { sport })) as unknown as MlLabelingInfo); }
     catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
@@ -857,7 +867,7 @@ export function useTrainer() {
     framesPerVideo, framesReady, ft, future, gesture, h, hardwareText, hintsEnabled, history, hubOpen, hubSharing,
     incompleteIds, independentCandidates, isFlaggedForReview, isWorking, jumpToPendingAuto, labelRest, labelStyle,
     language, languagePromptOpen, listedFrames, mlLabeling, mode, modelSize, modelUi, movePointer, navFrames,
-    chooseImport, importClasses, setImportClasses, navIndex, nextFlaggedAfter, onboardingChoiceOpen, openMlLabeling, pan, pendingAutoFrames, platform,
+    addVideos, addingVideos, chooseNewVideos, setAddingVideos, chooseImport, importClasses, setImportClasses, navIndex, nextFlaggedAfter, onboardingChoiceOpen, openMlLabeling, pan, pendingAutoFrames, platform,
     post, preparePreview, projectClasses, px, recoExportOpen, redo, refine, refreshStatus, rejectAutomatic,
     removableUnlabelled, removeFieldGeometry, removeFrame, removeSelected, removeUnlabelledFrames,
     revealTrainingFolder, reviewCandidate, reviewFlagLabel, reviewProposal, reviewing, rl, runML, samVotes,

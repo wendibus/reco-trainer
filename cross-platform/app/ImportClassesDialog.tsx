@@ -94,7 +94,7 @@ export default function ImportClassesDialog({ info, language, categoryName, onCa
       {!ready ? <small role="status">{s.nothing}</small> : model && missing.length > 0 && <small role="status">{s.missing(missing.map(categoryName).join(', '))}</small>}
       {model && <label>{s.name}<input value={name} maxLength={120} onChange={(event) => setName(event.target.value)} /></label>}
       {model && <details><summary>{s.details}</summary>
-        <label>{s.size}<input type="number" min={64} max={4096} step={32} value={inputSize} onChange={(event) => setInputSize(Number(event.target.value))} /><small>{s.sizeHint}</small></label>
+        <label>{s.size}<input type="number" min={64} max={4096} value={inputSize} onChange={(event) => setInputSize(Number(event.target.value))} /><small>{s.sizeHint}</small></label>
         <label>{s.license}<input value={license} maxLength={300} onChange={(event) => setLicense(event.target.value)} /></label>
       </details>}
       <div className="onnx-actions"><button data-hint={s.cancelHint} type="button" className="secondary-button" onClick={onCancel}>{s.cancel}</button><button data-hint={s.runHint} type="submit" className="primary-button" disabled={!ready}>{s.run}</button></div>
