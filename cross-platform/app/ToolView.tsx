@@ -1,6 +1,9 @@
+import { useState } from 'react';
 import { AugmentationStudio } from './AugmentationStudio';
 import BenchmarkPanel from './BenchmarkPanel';
 import BallTrackingPlayer, { type BallTrackingProps } from './BallTrackingPlayer';
+import RecoView, { recoViewTitle, singleVideoText } from './RecoView';
+import './steps.css';
 import { type Trainer } from './useTrainer';
 
 export function trackingProps({ api, isWorking, language, modelSize, post, sport, worker }: Trainer): BallTrackingProps {
@@ -18,6 +21,19 @@ export default function ToolView({ trainer }: { trainer: Trainer }) {
 
   if (workspaceView === 'augment') return <AugmentationStudio language={language} api={api} busy={isWorking} modelSize={modelSize} post={post} projectKey={`${worker?.projectRoot ?? ''}|${worker?.mlReady ? 1 : 0}`} />;
   if (workspaceView === 'benchmark') return <BenchmarkPanel language={language} busy={isWorking} operation={worker?.operation} progress={worker?.progress ?? 0} message={worker?.message} error={worker?.error} log={worker?.log} frameCount={stats.frameCount} automaticCount={stats.automaticCount} sport={worker?.sport ?? sport} sportLabel={sportName} models={worker?.modelLibrary?.packages ?? []} benchmark={worker?.benchmark} post={post} />;
-  if (workspaceView === 'simulation') return <BallTrackingPlayer {...trackingProps(trainer)} />;
+  if (workspaceView === 'simulation') return <Tracking trainer={trainer} />;
   return null;
+}
+
+/** Ball tracking in the old interface: as Reco does it, or the earlier simulation on one video. */
+function Tracking({ trainer }: { trainer: Trainer }) {
+  const [single, setSingle] = useState(false);
+  const { title, hint, recoHint } = singleVideoText[trainer.language];
+  return <div className="reco-classic">
+    <div className="segmented" role="group">
+      <button data-hint={recoHint} type="button" className={single ? '' : 'active'} aria-pressed={!single} onClick={() => setSingle(false)}>{recoViewTitle(trainer.language)}</button>
+      <button data-hint={hint} type="button" className={single ? 'active' : ''} aria-pressed={single} onClick={() => setSingle(true)}>{title}</button>
+    </div>
+    {single ? <BallTrackingPlayer {...trackingProps(trainer)} /> : <div className="steps-page embedded"><RecoView key={trainer.worker?.projectRoot} {...trackingProps(trainer)} /></div>}
+  </div>;
 }

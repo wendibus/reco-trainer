@@ -118,6 +118,24 @@ class ChoiceTests(Temporary):
         (self.folder / "left 2.mov").touch()
         self.assertNotIn("left", reco_watch.reco_view_info()["files"])  # two candidates: ask
 
+    def test_the_preview_moves_the_camera_the_offset_names(self):
+        for part in ("left", "right"):
+            (self.folder / f"{part}.mov").touch()
+        seen = []
+
+        def extract(video, duration, width, height, count, folder, prefix, *rest, section):
+            seen.append((video.name, section[0]))
+            target = folder / f"{prefix}-0001.jpg"
+            target.touch()
+            return [target], 1.0, width, height
+
+        with mock.patch.object(reco_watch, "measure", lambda root, video: (100.0, 1920, 1080, 50.0)), mock.patch.object(reco_watch, "ml_labeling_extractors", lambda root: (None, None)), mock.patch.object(reco_watch, "extract_frames_for_video", extract):
+            for camera, offset in (("left", "-100"), ("right", "-100"), ("right", "100"), ("left", "-100")):
+                reco_watch.preview(camera, "10", offset)
+            self.assertEqual(seen, [("left.mov", 12.0), ("right.mov", 10.0), ("right.mov", 12.0)])  # the last one was kept
+            with self.assertRaises(RuntimeError):
+                reco_watch.preview("../x", "1", "0")
+
     def test_wrong_files_are_refused(self):
         video = self.folder / "a.mov"
         video.touch()

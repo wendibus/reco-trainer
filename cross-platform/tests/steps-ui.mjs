@@ -22,7 +22,7 @@ try {
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
   const second = { ...frame('three', [box('b3', 'ball', 0.9)]), videoID: 'second', videoName: 'b.mp4' };
-  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const hardCases = []; const reco = { files: {}, offset: 0, field: false, result: null, ball: true }; let clearView = false; const more = [];
+  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const hardCases = []; const reco = { files: {}, duration: 5400, offset: 0, field: false, result: null, ball: true }; let clearView = false; const more = [];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -35,7 +35,7 @@ try {
     if (path === '/api/open-project' || path === '/api/new-project') { opened.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
     if (['/api/benchmark-ground-truth', '/api/benchmark', '/api/activate-model', '/api/combine-models', '/api/simulate-ball-tracking', '/api/simulation-gaps'].includes(path)) { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
     if (path === '/api/simulation-frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
-    if (path === '/api/reco-view/image') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450"/>' });
+    if (path === '/api/reco-view/image' || path === '/api/reco-view/preview') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450"/>' });
     if (path === '/api/reco-view/start') { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: {} }); }
     if (path === '/api/reco-view/pick') reco.files[route.request().postDataJSON().part] = { name: 'x', found: true };
     if (path.startsWith('/api/reco-view')) return route.fulfill({ json: reco });
@@ -175,25 +175,39 @@ try {
   await tool('Ball tracking as in Reco');
   await page.getByText(/finished panorama does not fit/).waitFor();
   const follow = page.getByRole('button', { name: 'Follow the ball' });
-  for (const part of ['Left camera', 'Right camera', 'Reco calibration']) { assert.equal(await follow.isDisabled(), true); await page.getByRole('button', { name: `${part}: Choose` }).click(); await page.getByRole('button', { name: `${part}: Change` }).waitFor(); }
+  for (const part of ['Left camera', 'Right camera', 'Reco calibration']) { assert.equal(await follow.count(), 0); await page.getByRole('button', { name: `${part}: Choose` }).click(); await page.getByRole('button', { name: `${part}: Change` }).waitFor(); }
+  // The slider moves the whole section; the fields change its ends.
+  await page.getByLabel('Move the slider until you see the scene.').fill('1500');
+  assert.deepEqual([await page.getByLabel('From').inputValue(), await page.getByLabel('To', { exact: true }).inputValue()], ['25:00', '25:25']);
+  await page.locator('.reco-preview img[src*="at=1500"]').nth(1).waitFor();
+  await page.getByLabel('To', { exact: true }).fill('24:00'); assert.equal(await follow.isDisabled(), true); await page.getByText(/end has to be after/).waitFor();
+  await page.getByLabel('To', { exact: true }).fill('25:40');
   await page.getByRole('button', { name: 'Compare two' }).click();
-  await page.getByLabel(/^Model B/).selectOption('m2'); await page.getByLabel(/^Section/).selectOption('60');
+  assert.equal(await follow.isDisabled(), true); // twice the same model
+  await page.getByLabel(/^Model B/).selectOption('m2');
   calls.length = 0; await follow.click();
   for (let i = 0; i < 20 && !calls.length; i += 1) await page.waitForTimeout(100);
-  assert.deepEqual(calls[0], ['/api/reco-view/start', { packages: ['', 'm2'], length: 60, start: 0, mode: 'players', every: 3, offset: null, language: 'en' }]);
+  assert.deepEqual(calls[0], ['/api/reco-view/start', { packages: ['', 'm2'], length: 40, start: 1500, mode: 'players', every: 3, offset: null, language: 'en' }]);
   const find = { camera: 'right', x: .5, y: .5, width: .01, height: .02, confidence: .4 };
   const steps = Array.from({ length: 40 }, (_, index) => index < 20 ? { state: 'tracking', ball: find } : index < 30 ? { state: 'holding', ball: find } : { state: 'lost', ball: null });
   reco.result = { id: 'run', videos: { left: 'l.mp4', right: 'r.mp4' }, fps: 20, start: 5, count: 40, offset: 0, soundOffset: -95, sizes: { left: [800, 450], right: [800, 450] }, models: [{ name: 'M2', package: 'm2', players: true, steps, others: steps.map((_, index) => index ? [] : [{ ...find, camera: 'left' }]), counts: { tracking: 60, holding: 30, lost: 30 } }] };
   await page.reload(); await tool('Ball tracking as in Reco');
   await page.getByRole('heading', { name: 'Ball detected 50 % of the time' }).waitFor();
   const now = page.locator('.tracking-state h4'); const at = page.getByLabel('Position in the video');
-  await now.getByText('Detected').waitFor(); assert.equal(await page.locator('.reco-pictures figure').nth(0).locator('rect').count(), 1); assert.equal(await page.locator('.reco-pictures figure').nth(1).locator('rect').count(), 1);
+  await now.getByText('Detected').waitFor(); assert.equal(await page.locator('.reco-found figure').nth(0).locator('rect').count(), 1); assert.equal(await page.locator('.reco-found figure').nth(1).locator('rect').count(), 1);
+  assert.equal(await page.locator('.reco-samples button').count(), 12);
   await at.fill('25'); await now.getByText('Held').waitFor();
   await page.getByRole('button', { name: 'Next place without ball' }).click(); await now.getByText('Lost').waitFor(); assert.equal(await at.inputValue(), '30');
   // The sound says the cameras are apart: offer the same section with that value.
   calls.length = 0; await page.getByRole('button', { name: 'Watch with -95' }).click();
   for (let i = 0; i < 20 && !calls.length; i += 1) await page.waitForTimeout(100);
-  assert.equal(calls[0][1].offset, -95);
+  assert.deepEqual([calls[0][1].offset, calls[0][1].start, calls[0][1].length, calls[0][1].packages], [-95, 5, 2, ['m2']]);
+  // Two models on the same images: B loses the ball at once.
+  reco.result = { ...reco.result, id: 'duel', models: [reco.result.models[0], { ...reco.result.models[0], name: 'M1', package: 'm1', steps: steps.map((step, index) => index < 10 ? step : { state: 'lost', ball: null }), counts: { tracking: 30, holding: 0, lost: 90 } }] };
+  await page.reload(); await tool('Ball tracking as in Reco');
+  await page.getByRole('heading', { name: 'A stays on the ball longer' }).waitFor();
+  assert.deepEqual(await page.locator('.reco-duel dd').allTextContents(), ['25 %', '25 %', '0 %', '50 %']);
+  await page.getByRole('button', { name: 'Next difference' }).click(); assert.equal(await page.getByLabel('Position in the video').inputValue(), '10');
 
   // Tricky images: search, answer with keys and clicks, take them over.
   calls.length = 0;
@@ -224,6 +238,8 @@ try {
   state.simulation = { id: 'run', fps: 12, frames: Array.from({ length: 12 }, (_, index) => ({ file: `${index}.jpg`, timestamp: index / 12, width: 800, height: 400, ball: { x: 10 + index, y: 10, width: 8, height: 8, confidence: .8 } })), model: 'M2', video: 'x.mp4', scenes: [] };
   await page.reload();
   await page.getByRole('button', { name: 'Simulate ball tracking' }).click();
+  await page.getByRole('heading', { name: 'Which section?' }).waitFor(); assert.equal(await page.getByRole('button', { name: 'Find tricky images' }).count(), 0);
+  await page.getByRole('button', { name: 'Single video' }).click();
   await page.locator('.ball-tracking-workspace .ball-tracking-summary').waitFor();
   await page.getByRole('button', { name: 'Test models' }).click(); await page.locator('.benchmark-workspace .ranking-card').first().waitFor();
   assert.deepEqual(errors, []);

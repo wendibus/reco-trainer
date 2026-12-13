@@ -75,6 +75,7 @@ from hard_cases import (  # standard library only: pictures the model has troubl
 from reco_watch import (  # standard library only: ball tracking by the rules of the Reco app
     keep_choice,
     picture_path as reco_view_picture,
+    preview as reco_view_preview,
     reco_view_info,
     reco_view_job,
 )
@@ -3046,10 +3047,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if route.path in {"/api/hard-cases/image", "/api/reco-view/image"}:
+        if route.path in {"/api/hard-cases/image", "/api/reco-view/image", "/api/reco-view/preview"}:
             root = STATE.project_root
-            find = hard_case_image if route.path == "/api/hard-cases/image" else reco_view_picture
-            target = find(root, (parse_qs(route.query).get("file") or [""])[0]) if root else None
+            query = {key: values[0] for key, values in parse_qs(route.query).items()}
+            try:
+                if route.path == "/api/reco-view/preview":
+                    target = reco_view_preview(query.get("camera", ""), query.get("at", "0"), query.get("offset", "0")) if root else None
+                else:
+                    find = hard_case_image if route.path == "/api/hard-cases/image" else reco_view_picture
+                    target = find(root, query.get("file", "")) if root else None
+            except (RuntimeError, OSError, ValueError):
+                target = None
             if target is None:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return

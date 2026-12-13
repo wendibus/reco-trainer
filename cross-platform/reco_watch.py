@@ -11,20 +11,23 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import uuid
 from pathlib import Path
 
 from hard_cases import ball_class, opened
+from ml_labeling import ml_labeling_extractors
 from project_store import model_library_snapshot
 from reco_view import CAMERAS, EVERY, CalibrationError, load_calibration
-from video_files import VIDEO_EXTENSIONS
+from video_files import VIDEO_EXTENSIONS, extract_frames_for_video, media_info
 from worker_base import OperationCancelled, atomic_json, ml_venv, raise_if_cancelled, venv_python_path
 from worker_run import find_ml_worker, run_json
 from worker_state import STATE, localized
 
 PARTS = (*CAMERAS, "calibration")
 MODES = {"players": ("field", True), "field": ("field", False), "ball": ("ball", False)}
-LENGTHS = (10, 25, 60, 180)
+LONGEST = 300  # seconds
+MEASURED: dict[tuple[str, int], tuple[float, int, int, float]] = {}
 PICTURE_BYTES = 450_000  # a full HD picture, generously
 NAMES = {"left": re.compile(r"(?<![a-z])(links|left|izquierda|gauche)(?![a-z])", re.I), "right": re.compile(r"(?<![a-z])(rechts|right|derecha|droite)(?![a-z])", re.I)}
 
@@ -71,6 +74,48 @@ def choice(root: Path) -> dict[str, Path]:
     return {part: Path(str(chosen[part])) for part in PARTS if chosen.get(part)}
 
 
+def measure(root: Path, video: Path) -> tuple[float, int, int, float]:
+    """(seconds, width, height, pictures per second or 0 when unknown)"""
+    key = (str(video), video.stat().st_mtime_ns)
+    if key not in MEASURED:
+        rate = 0.0
+        ffprobe = shutil.which("ffprobe")
+        if ffprobe:
+            answer = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate", "-of", "csv=p=0", str(video)], capture_output=True, text=True, check=False).stdout
+            parts = re.match(r"(\d+)/(\d+)", answer.strip())
+            rate = int(parts[1]) / int(parts[2]) if parts and int(parts[2]) else 0.0
+        MEASURED[key] = (*media_info(video, ml_labeling_extractors(root)[1]), rate)
+    return MEASURED[key]
+
+
+def preview(camera: str, seconds: object, offset: object) -> Path:
+    """One picture of a camera at a moment of the match, to choose the section by. Kept until other files are chosen."""
+    root, _project = opened()
+    video = choice(root).get(camera) if camera in CAMERAS else None
+    if video is None or not video.is_file():
+        raise RuntimeError("camera")
+    duration, width, height, rate = measure(root, video)
+    at, shift = float(seconds), int(offset)  # type: ignore[call-overload]
+    skipped = max(0, -shift if camera == "left" else shift)
+    at = min(max(0.0, at + (skipped / rate if rate else 0.0)), max(0.0, duration - 1))
+    key = hashlib.sha256(f"{video}|{video.stat().st_mtime_ns}".encode()).hexdigest()[:10]
+    folder = folder_of(root) / "preview"
+    folder.mkdir(parents=True, exist_ok=True)
+    prefix = f"{camera}-{key}-{round(at * 100):07d}"
+    ready = sorted(folder.glob(f"{prefix}-*.jpg"))
+    if ready:
+        return ready[0]
+    old = sorted(folder.glob("*.jpg"), key=lambda path: path.stat().st_mtime)
+    for path in old[:-60]:
+        path.unlink(missing_ok=True)
+    failure = localized("Vorschau fehlgeschlagen", "Preview failed", "La vista previa falló", "L’aperçu a échoué")
+    ffmpeg, apple_extractor = ml_labeling_extractors(root)
+    generated, *_rest = extract_frames_for_video(video, duration, width, height, 1, folder, prefix, ffmpeg, apple_extractor, failure, section=(at, 1.0, 1.0))
+    if not generated:
+        raise RuntimeError(failure)
+    return generated[0]
+
+
 def reco_view_info() -> dict:
     root, project = opened()
     files = {part: {"name": path.name, "found": path.is_file()} for part, path in choice(root).items()}
@@ -82,7 +127,13 @@ def reco_view_info() -> dict:
             offset, field = loaded["offset"], any(len(outline) >= 3 for outline in loaded["field"].values())
         except CalibrationError:
             files["calibration"]["found"] = False
-    return {"files": files, "offset": offset, "field": field, "result": read(folder_of(root) / "result.json") or None, "ball": ball_class(project) == "ball"}
+    duration = None
+    try:
+        if all(files.get(side, {}).get("found") for side in CAMERAS):
+            duration = min(measure(root, choice(root)[side])[0] for side in CAMERAS)
+    except (OSError, RuntimeError, ValueError, KeyError):
+        pass
+    return {"files": files, "duration": duration, "offset": offset, "field": field, "result": read(folder_of(root) / "result.json") or None, "ball": ball_class(project) == "ball"}
 
 
 def keep_choice(part: str, path: Path) -> None:
@@ -152,8 +203,7 @@ def reco_view_job(payload: dict) -> None:
             if ball not in (package.get("classes") or []):
                 label = package.get("displayName") or package["packageID"]
                 raise RuntimeError(localized(f"„{label}“ kennt keinen Ball.", f"“{label}” does not know a ball.", f"«{label}» no conoce ningún balón.", f"« {label} » ne connaît pas de ballon."))
-        length = int(payload.get("length") or 25)
-        length = length if length in LENGTHS else 25
+        length = min(LONGEST, max(1.0, float(payload.get("length") or 25)))
         every = min(12, max(1, int(payload.get("every") or EVERY)))
         start = max(0.0, float(payload.get("start") or 0))
         offset = payload.get("offset")

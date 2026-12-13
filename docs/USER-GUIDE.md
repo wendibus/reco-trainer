@@ -248,7 +248,9 @@ On computers without a capable graphics card only the model is preselected, beca
 
 SAM 3 is Meta's open-vocabulary segmentation model and not part of Reco Trainer: on first use you agree to Meta's SAM License and the app installs SAM 3 once into its own Python environment (next to the ML environment, so it can never break training). On Apple silicon it runs with MLX; on Windows and Linux with PyTorch (`facebook/sam3`, which needs access granted on Hugging Face and `hf auth login`). Cancelling keeps the images that are already labelled.
 
-### Ball-tracking simulation
+### Ball-tracking simulation (single video)
+
+In the previous interface this is the tab **Single video** under **Simulate ball tracking**. It does not work like Reco.
 
 This panel plays back a section of a video frame by frame, running the active model's ball detection live and color-coding the result: detected (green), interpolated between two real detections (orange), held at the last known position (yellow), or lost entirely. A slider controls how far ahead/behind the interpolation is allowed to look. It's a fast, visual way to sanity-check a model's real-world tracking behavior — including its failure modes — without setting up a full pipeline. Nothing here is saved or used for training unless you add scenes as review candidates (see below).
 
@@ -262,11 +264,13 @@ This panel plays back a section of a video frame by frame, running the active mo
 
 **Compare two models.** Click **Compare two models** to get two players side by side, A and B. Each side has its own model (the active model or any library model with a ball class, including imported ONNX YOLO models) and its own video; **Same video as A** runs the right-hand model on exactly the clip from the left. Both sides play on one shared timeline, so a shorter clip holds its last frame. Under each player you see how often the ball was tracked, detected, interpolated, held or lost, plus the average confidence. On the same video, a line below also counts the frames where both models, only A, or only B found the ball. Choosing a model here does not change the active model.
 
-### Ball tracking as in Reco (new interface)
+### Ball tracking as in Reco
 
-In the new interface, **Tools → Ball tracking as in Reco** shows what the Reco camera app will do with your model. It needs three files: the original video of the left camera, the original video of the right camera, and the JSON file Reco saved when it calibrated the match. Files in the working folder whose names say what they are (left/right, links/rechts …) are suggested. A finished panorama cannot be used, because Reco never searches one.
+**Tools → Ball tracking as in Reco** (in the previous interface: **Simulate ball tracking**) shows what the Reco camera app will do with your model. It needs three files: the original video of the left camera, the original video of the right camera, and the JSON file Reco saved when it calibrated the match. Files in the working folder whose names say what they are (left/right, links/rechts …) are suggested. A finished panorama cannot be used, because Reco never searches one.
 
 Your model is exported for Reco and that very file is used. Each camera picture is searched whole, every third picture, and Reco's rules decide which find is the ball: in **Field** mode it has to be near a player, it must not jump too far, and after 20 pictures of the video without a find the ball is lost. Set mode, interval and offset to what you use in Reco. Thin grey frames are finds Reco did not take.
+
+Then choose the section: move the slider until both pictures show the scene you want, or type the times (five minutes at most). Last, choose one model or two. Two models run on exactly the same images; the view says which one stays on the ball longer, how often only one of them detects it, and jumps to the places where they differ. Small pictures of the finds show whether it really was the ball.
 
 If the sound says the two videos do not run at the same time although the calibration says so, the view tells you and offers the offset it heard.
 
