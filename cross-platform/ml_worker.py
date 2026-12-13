@@ -2866,62 +2866,69 @@ def build_dataset(
 # --- Dataset export (YOLO / COCO), optionally anonymized ----------------------------------------
 
 YOLO_SPLITS = {"train": "train", "valid": "val", "test": "test"}  # Reco split -> Ultralytics folder
-PEOPLE_DETECTOR_IDS = {"nano": "rf-detr-nano", "small": "rf-detr-small", "medium": "rf-detr-medium", "large": "rf-detr-large"}
-
 
 def export_frame_name(frame: dict[str, Any], suffix: str) -> str:
     """Neutral file name: no video name, no path, stable for the same frame."""
     return "frame-" + hashlib.sha1(str(frame.get("id")).encode("utf-8")).hexdigest()[:12] + suffix
 
 
-def people_detector(project_root: Path, size: str, language: str):
-    """RF-DETR COCO base model (Apache-2.0) for people without a label: spectators, bench."""
-    try:
-        import rfdetr
-    except ImportError as error:
-        raise SystemExit(localized(language, "RF-DETR ist nicht installiert. Zuerst „ML einrichten“ wählen.", "RF-DETR is not installed. Select “Set up ML” first.")) from error
-    model_class = getattr(rfdetr, {"nano": "RFDETRNano", "small": "RFDETRSmall", "medium": "RFDETRMedium", "large": "RFDETRLarge"}[size])
-    emit(localized(language, f"Lade Personendetektor RF-DETR {size} (COCO, Apache-2.0) …", f"Loading people detector RF-DETR {size} (COCO, Apache-2.0) …"))
-    model = accelerated_model(model_class(device=detect_device()), None, size, language)
-
-    def detect(image_bgr) -> list[tuple[float, float, float, float]]:
-        prediction = normalize_detection_batch(model.predict(image_bgr[:, :, ::-1].copy(), threshold=0.35), 1)[0]
-        boxes = []
-        for box, class_id in zip(prediction.xyxy, prediction.class_id):
-            if int(class_id) == 1:  # COCO "person"
-                x1, y1, x2, y2 = (float(value) for value in box)
-                boxes.append((x1, y1, x2 - x1, y2 - y1))
-        return boxes
-
-    return detect
+def exportable_frames(document: dict[str, Any]) -> list[dict[str, Any]]:
+    return [frame for frame in document.get("frames", []) if trains_on(frame) and not frame.get("heldOut")]
 
 
-def head_mosaic(image: Any, people: list[tuple[float, float, float, float]], tiles: int = 6, tile: int = 256) -> Any | None:
-    """Enlarged head-and-shoulders crops of the largest people, side by side in one image, so the
-    VLM can judge faces that are only a few pixels tall in a wide shot. None without people."""
+SHARE_MODELS = ("yunet-face", "ppocr-text-detector", "lama-inpainting", "rf-detr-medium", "rf-detr-keypoint")
+
+
+def share_clean(args: argparse.Namespace) -> None:
+    """Clean every checked picture for sharing. Finished ones are kept, also after a cancel."""
     import cv2
-    import numpy as np
-    height, width = image.shape[:2]
-    chosen = sorted(people, key=lambda box: box[3], reverse=True)[:tiles]
-    if not chosen:
-        return None
-    crops = []
-    for x, y, w, h in chosen:
-        x0, y0 = int(max(0, x - w * 0.25)), int(max(0, y - h * 0.08))
-        x1, y1 = int(min(width, x + w * 1.25)), int(min(height, y + h * 0.42))
-        crop = image[y0:y1, x0:x1]
-        if crop.size == 0:
+    import privacy_clean
+    import share_export
+
+    project_root = Path(args.project).resolve()
+    frames = [frame for frame in exportable_frames(require_project(project_root, args.language)) if (project_root / str(frame.get("relativePath"))).is_file()]
+    if not frames:
+        raise SystemExit(localized(args.language, "Keine geprüften Bilder zum Exportieren.", "No reviewed images to export."))
+    pictures = share_export.folder_of(project_root) / "pictures"
+    pictures.mkdir(parents=True, exist_ok=True)
+    draft = share_export.load_draft(project_root)
+    before = {item["id"]: item for item in draft["items"]}
+    names = {str(frame["id"]): share_export.picture_key(project_root, frame, privacy_clean.VERSION) for frame in frames}
+    keep = lambda item: names.get(item["id"]) == item["key"] and (pictures / item["file"]).is_file()  # noqa: E731
+    items = {key: item for key, item in before.items() if keep(item)}
+    todo = [frame for frame in frames if str(frame["id"]) not in items]
+    cleaner = None
+    for done, frame in enumerate(todo):
+        print(f"RECO_PROGRESS {done} {len(todo)}", file=sys.stderr, flush=True)
+        if cleaner is None:
+            try:
+                cleaner = privacy_clean.load(project_root, download_registry_model, args.language, detect_device())
+            except (ImportError, AttributeError) as error:
+                raise SystemExit(localized(args.language, "Dafür muss die ML-Umgebung erneuert werden. Bitte einmal „ML einrichten“ wählen.", "The ML environment has to be renewed for this. Please choose “Set up ML” once.")) from error
+        image = cv2.imread(str(project_root / str(frame["relativePath"])))
+        if image is None:
             continue
-        scale = tile / max(crop.shape[:2])
-        crop = cv2.resize(crop, (max(1, int(crop.shape[1] * scale)), max(1, int(crop.shape[0] * scale))), interpolation=cv2.INTER_CUBIC)
-        canvas = np.full((tile, tile, 3), 127, dtype=image.dtype)
-        canvas[:crop.shape[0], :crop.shape[1]] = crop
-        crops.append(canvas)
-    if not crops:
-        return None
-    columns = min(3, len(crops))
-    rows = [np.hstack(crops[index:index + columns] + [np.full((tile, tile, 3), 127, dtype=image.dtype)] * (columns - len(crops[index:index + columns]))) for index in range(0, len(crops), columns)]
-    return np.vstack(rows)
+        height, width = image.shape[:2]
+        sx, sy = width / max(float(frame.get("width") or width), 1.0), height / max(float(frame.get("height") or height), 1.0)
+        scaled = [{**a, "x": a["x"] * sx, "y": a["y"] * sy, "width": a["width"] * sx, "height": a["height"] * sy} for a in frame.get("annotations", [])]
+        result, report = cleaner.clean(image, scaled)
+        identity = str(frame["id"])
+        file = names[identity] + ".jpg"
+        ok, encoded = cv2.imencode(".jpg", result, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok:
+            continue
+        (pictures / file).write_bytes(encoded.tobytes())
+        items[identity] = {"id": identity, "video": str(frame.get("videoID") or ""), "key": names[identity], "file": file, "width": width, "height": height, "look": report["look"], "answer": None, "areas": (before.get(identity) or {}).get("areas") or []}
+        if done % 10 == 9:
+            share_export.save_draft(project_root, {**draft, "items": list(items.values())})
+    order = {str(frame["id"]): index for index, frame in enumerate(frames)}
+    draft["items"] = sorted(items.values(), key=lambda item: order[item["id"]])
+    share_export.save_draft(project_root, draft)
+    wanted = {item["file"] for item in draft["items"]}
+    for path in pictures.glob("*.jpg"):
+        if path.name not in wanted:
+            path.unlink(missing_ok=True)
+    print(json.dumps({"images": len(draft["items"]), "new": len(todo), "look": sum(bool(item["look"]) for item in draft["items"])}))
 
 
 def export_dataset(args: argparse.Namespace) -> None:
@@ -2929,9 +2936,26 @@ def export_dataset(args: argparse.Namespace) -> None:
     document = require_project(project_root, args.language)
     sport = str(document.get("sport", ""))
     formats = [item for item in str(args.formats).split(",") if item in {"yolo", "coco"}] or ["yolo", "coco"]
-    frames = [frame for frame in document.get("frames", []) if trains_on(frame) and not frame.get("heldOut")]
+    frames = exportable_frames(document)
     if not frames:
         raise SystemExit(localized(args.language, "Keine geprüften Bilder zum Exportieren.", "No reviewed images to export."))
+    anonymized = bool(args.draft)
+    approved: dict[str, dict[str, Any]] = {}
+    left_out = 0
+    if anonymized:
+        import cv2  # noqa: F401  (needs the ML environment)
+        import privacy_clean
+        import share_export
+        draft = share_export.load_draft(project_root)
+        pictures = share_export.folder_of(project_root) / "pictures"
+        by_id = {str(frame["id"]): frame for frame in frames}
+        # Only what a person called good, and only while picture and boxes are still the ones they saw.
+        approved = {item["id"]: item for item in draft["items"] if item.get("answer") == "good" and item["id"] in by_id and (pictures / item["file"]).is_file()
+                    and item["key"] == share_export.picture_key(project_root, by_id[item["id"]], privacy_clean.VERSION)}
+        left_out = len(frames) - len(approved)
+        frames = [frame for frame in frames if str(frame["id"]) in approved]
+        if not frames:
+            raise SystemExit(localized(args.language, "Noch kein Bild ist zum Weitergeben freigegeben.", "No image has been approved for sharing yet."))
     present = {annotation["category"] for frame in frames for annotation in frame.get("annotations", [])}
     categories = [name for name in sport_categories(sport) if name in present]
     if not categories:
@@ -2941,7 +2965,6 @@ def export_dataset(args: argparse.Namespace) -> None:
     if warning:
         emit(localized(args.language, f"Hinweis: {warning}", f"Note: {warning}"))
 
-    anonymized = bool(args.anonymize)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     name = f"reco-{sport}-dataset-{stamp}" + ("-anonymized" if anonymized else "")
     out_root = project_root / "exports" / "datasets"
@@ -2949,46 +2972,19 @@ def export_dataset(args: argparse.Namespace) -> None:
     partial = out_root / f"{name}.partial"
     zip_path = out_root / f"{name}.zip"
     zip_partial = out_root / f"{name}.zip.part"
-    review_path = out_root / f"{name}.review.json"
-    steps = (["models"] if anonymized else []) + (["people"] if anonymized and args.detect_people else []) + ["write"] + (["zip"] if args.zip else [])
+    steps = ["write"] + (["zip"] if args.zip else [])
     step = lambda key, label: stage(steps.index(key) + 1, len(steps), label)  # noqa: E731
 
-    used_models: list[dict[str, Any]] = []
-    anonymizer = None
-    detect_people = None
-    vlm_server = None
+    used_models = [registry_model(key) for key in SHARE_MODELS] if anonymized else []
     try:
         partial.mkdir(parents=True, exist_ok=False)
-        if anonymized:
-            import cv2  # noqa: F401  (needs the ML environment)
-            import anonymize as anonymize_module
-            step("models", localized(args.language, "Modelle prüfen", "Check models"))
-            face_model = download_registry_model(project_root, "yunet-face", args.language)
-            used_models.append(registry_model("yunet-face"))
-            text_model = None
-            if args.include_text:
-                text_model = download_registry_model(project_root, "ppocr-text-detector", args.language)
-                used_models.append(registry_model("ppocr-text-detector"))
-            anonymizer = anonymize_module.Anonymizer(face_model, args.method, text_model)
-            if getattr(args, "vlm_sample", 0) > 0:
-                import vlm
-                binary, model, mmproj, _coordinates = prepare_vlm(project_root, args.vlm_model, args.language)
-                vlm_server = vlm.LlamaServer(binary, model, mmproj).start()
-                report_vlm_fallback(vlm_server)
-                used_models.append(registry_model(args.vlm_model))
-            if args.detect_people:
-                step("people", localized(args.language, "Personendetektor laden", "Load people detector"))
-                size = args.detector_size if args.detector_size != "auto" else ("nano" if detect_device() == "cpu" else "medium")
-                detect_people = people_detector(project_root, size, args.language)
-                used_models.append(registry_model(PEOPLE_DETECTOR_IDS[size]))
-
         step("write", localized(args.language, "Bilder und Labels schreiben", "Write images and labels"))
         total = sum(len(items) for items in splits.values())
         done = 0
         counts: dict[str, dict[str, int]] = {}
         coco: dict[str, dict[str, Any]] = {}
-        review: list[dict[str, Any]] = []
         for split, items in splits.items():
+            items = sorted(items, key=lambda frame: export_frame_name(frame, "")) if anonymized else items  # not in the order of the match
             yolo_split = YOLO_SPLITS[split]
             counts[split] = {"images": 0, "annotations": 0}
             coco[split] = {"images": [], "annotations": []}
@@ -3005,39 +3001,20 @@ def export_dataset(args: argparse.Namespace) -> None:
                 image_bytes: bytes | None = None
                 image_width, image_height = frame_width, frame_height
                 if anonymized:
-                    import cv2
-                    image = cv2.imread(str(source))
+                    item = approved[str(frame["id"])]
+                    image = cv2.imread(str(pictures / item["file"]))
                     if image is None:
                         continue
                     image_height, image_width = image.shape[:2]
-                    sx, sy = image_width / max(frame_width, 1.0), image_height / max(frame_height, 1.0)
-                    scaled = [{**a, "x": a["x"] * sx, "y": a["y"] * sy, "width": a["width"] * sx, "height": a["height"] * sy} for a in frame.get("annotations", [])]
-                    extra = detect_people(image) if detect_people else []
-                    result, report = anonymizer.anonymize(image, scaled, extra, include_text=args.include_text)
-                    if not report.safe:
-                        review.append({"frameID": frame.get("id"), "split": split, "reason": "face-still-detected", "faces": len(report.residual_faces)})
-                        continue
-                    ok, encoded = cv2.imencode(".jpg", result, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+                    areas = share_export.areas_for(draft, item)
+                    if areas:
+                        privacy_clean.hide(image, areas)
+                        fw, fh = max(frame_width, 1.0), max(frame_height, 1.0)
+                        boxes = [a for a in boxes if not share_export.covered((a["x"] / fw, a["y"] / fh, a["width"] / fw, a["height"] / fh), areas)]
+                    ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
                     if not ok:
                         continue
                     image_bytes = encoded.tobytes()
-                    mosaic = head_mosaic(result, [(a["x"], a["y"], a["width"], a["height"]) for a in scaled if a.get("category") in {"player", "goalkeeper", "referee"}] + list(extra)) if vlm_server is not None else None
-                    if mosaic is not None and stable_bucket(f"vlm:{frame.get('id')}") / 0xFFFFFFFF < args.vlm_sample:
-                        # A sample of the anonymized images goes to the local VLM as a second check,
-                        # as enlarged head crops (faces in a wide shot are too small for it otherwise).
-                        import tempfile
-                        import vlm
-                        with tempfile.NamedTemporaryFile(suffix=".jpg") as probe:
-                            probe.write(cv2.imencode(".jpg", mosaic, [int(cv2.IMWRITE_JPEG_QUALITY), 92])[1].tobytes())
-                            probe.flush()
-                            try:
-                                answer = vlm.parse_json_answer(vlm.ask_image(vlm_server.url, Path(probe.name), vlm.ANONYMIZATION_PROMPT))
-                                recognizable = vlm.as_count(answer.get("recognizable_faces"))
-                            except (OSError, ValueError, KeyError, AttributeError):
-                                recognizable = 0
-                        if recognizable:
-                            review.append({"frameID": frame.get("id"), "split": split, "reason": "vlm-face-recognizable", "faces": recognizable})
-                            continue
                 image_width = image_width or frame_width
                 image_height = image_height or frame_height
                 targets = []
@@ -3093,10 +3070,9 @@ def export_dataset(args: argparse.Namespace) -> None:
             "splitMethod": "per video (frames of one video never share a split)",
             "anonymization": {
                 "enabled": anonymized,
-                "method": args.method if anonymized else None,
-                "regions": ["head of every labelled person", "faces (YuNet)"] + (["people found by the detector"] if detect_people else []) + (["text (jersey numbers, scoreboard)"] if anonymized and args.include_text else []),
-                "excludedForReview": len(review),
-                "note": "Heads are blurred, not covered; labels are unchanged." if anonymized else None,
+                "method": "heads, shirts and writing smoothed; people without a label removed and filled in" if anonymized else None,
+                "checkedByAPerson": anonymized,
+                "note": "Labels are unchanged. Every image was looked at by a person before the export." if anonymized else None,
             },
             "models": [{key: entry.get(key) for key in ("id", "name", "license", "licenseUrl", "source")} for entry in used_models],
             "privacy": "Contains only the exported images and their labels; no video names, source paths or project data.",
@@ -3107,7 +3083,8 @@ def export_dataset(args: argparse.Namespace) -> None:
             f"Classes: {', '.join(categories)}\n"
             + ("YOLO (Ultralytics): yolo/data.yaml, images/<split>, labels/<split>\n" if "yolo" in formats else "")
             + ("COCO (Roboflow / RF-DETR): coco/<train|valid|test>/_annotations.coco.json\n" if "coco" in formats else "")
-            + ("Faces and heads are blurred; see metadata.json for the method and the models (with licenses) used.\n" if anonymized else ""),
+            + ("Heads, shirts and writing are smoothed and people without a label are removed; every image was checked by a person.\nMethod and models (with licenses): metadata.json\n"
+               "Tip: choose the confidence threshold of your model with some unchanged images of your own. Set on these cleaned images it comes out far too low.\n" if anonymized else ""),
             encoding="utf-8",
         )
         partial.replace(final)
@@ -3120,24 +3097,19 @@ def export_dataset(args: argparse.Namespace) -> None:
                     archive.write(path, f"{name}/{path.relative_to(final).as_posix()}")
                     print(f"RECO_PROGRESS {index} {len(files)}", file=sys.stderr, flush=True)
             zip_partial.replace(zip_path)
-        if review:
-            # Next to the export, not inside it: frame IDs are project data and must not be shared.
-            atomic_json(review_path, {"export": name, "frames": review})
         summary = {
             "folder": str(final), "zip": str(zip_path) if args.zip else None, "name": name,
             "images": sum(item["images"] for item in counts.values()), "annotations": sum(item["annotations"] for item in counts.values()),
-            "splits": counts, "anonymized": anonymized, "excludedForReview": review, "reviewFile": str(review_path) if review else None,
+            "splits": counts, "anonymized": anonymized, "leftOut": left_out,
             "models": metadata["models"],
         }
         emit(localized(
             args.language,
-            f"Datensatz exportiert: {summary['images']} Bilder, {summary['annotations']} Boxen" + (f", {len(review)} Bilder zur Prüfung zurückgehalten." if review else "."),
-            f"Dataset exported: {summary['images']} images, {summary['annotations']} boxes" + (f", {len(review)} images held back for review." if review else "."),
+            f"Datensatz exportiert: {summary['images']} Bilder, {summary['annotations']} Boxen" + (f", {left_out} Bilder nicht dabei." if left_out else "."),
+            f"Dataset exported: {summary['images']} images, {summary['annotations']} boxes" + (f", {left_out} images left out." if left_out else "."),
         ))
         print(json.dumps(summary, ensure_ascii=False))
     finally:
-        if vlm_server is not None:
-            vlm_server.stop()
         if partial.exists():
             shutil.rmtree(partial, ignore_errors=True)
         zip_partial.unlink(missing_ok=True)
@@ -6494,17 +6466,16 @@ def build_parser() -> argparse.ArgumentParser:
     suggest_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
     suggest_parser.set_defaults(func=consistency_suggest)
 
+    share_clean_parser = commands.add_parser("share-clean")
+    share_clean_parser.add_argument("--project", required=True)
+    share_clean_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
+    share_clean_parser.set_defaults(func=share_clean)
+
     export_dataset_parser = commands.add_parser("export-dataset")
     export_dataset_parser.add_argument("--project", required=True)
     export_dataset_parser.add_argument("--formats", default="yolo,coco", help="yolo, coco or both (comma-separated)")
-    export_dataset_parser.add_argument("--anonymize", action="store_true")
-    export_dataset_parser.add_argument("--method", choices=["gaussian", "pixelate"], default="gaussian")
-    export_dataset_parser.add_argument("--include-text", action="store_true", help="also blur jersey numbers, scoreboard and other text")
-    export_dataset_parser.add_argument("--detect-people", action="store_true", help="find unlabelled people (spectators, bench) with RF-DETR")
-    export_dataset_parser.add_argument("--detector-size", choices=["auto", "nano", "small", "medium", "large"], default="auto")
+    export_dataset_parser.add_argument("--draft", action="store_true", help="export the cleaned images a person approved (see share-clean)")
     export_dataset_parser.add_argument("--zip", action="store_true")
-    export_dataset_parser.add_argument("--vlm-sample", type=float, default=0.0, help="share of anonymized images the local VLM double-checks for recognizable faces")
-    export_dataset_parser.add_argument("--vlm-model", default="qwen3.5-4b-vlm", choices=["qwen3.5-4b-vlm", "qwen3.5-9b-vlm"])
     export_dataset_parser.add_argument("--app-version", default="")
     export_dataset_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
     export_dataset_parser.set_defaults(func=export_dataset)

@@ -57,6 +57,15 @@
       "managedBy": "rfdetr"
     },
     {
+      "id": "rf-detr-keypoint",
+      "name": "RF-DETR Keypoint (COCO)",
+      "purpose": "anonymize-faces",
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/roboflow/rf-detr/blob/main/LICENSE",
+      "source": "https://github.com/roboflow/rf-detr",
+      "managedBy": "rfdetr"
+    },
+    {
       "id": "rf-detr-large",
       "name": "RF-DETR Large (COCO)",
       "purpose": "detector",

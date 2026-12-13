@@ -67,6 +67,14 @@
   video with known boxes left out, or of moments read from the video when there are few; kept in `.runtime/clear-view`. A moving camera is
   noticed and the original stays. On by default, choice stored in the browser; automatic finding uses it too.
 - The old interface shows `RecoView` too ("Simulate ball tracking"); the earlier simulation on one video is its second tab (`ToolView.Tracking`).
+- Sharing a dataset without personal data: `privacy_clean.py` (ML venv: people, body pose, smoothing, removal with LaMa), `share_export.py` (draft and
+  answers in `.runtime/share`, `/api/share*`), `ShareView`. `ml_worker.py share-clean` prepares, `export-dataset --draft` writes only images a person approved
+  and whose picture and boxes are unchanged since. Raise `privacy_clean.VERSION` when cleaning changes. Nothing is generated. Tried
+  with FLUX.2 klein: painting over the original looks good and keeps positions, but the model sees the real faces and nobody can show that the new one is
+  not them; painting from the cleaned picture leaves grey heads, changes team colours and puts players in referee shirts, at one to four minutes per picture.
+  Measured as Reco sees it (three 10 s stretches, 59 training images): followed 44/30/52 % with a model from cleaned images, 42/22/50 % from the originals,
+  41 of 42 samples the ball, but only with the threshold set on original images (0.50). Set on cleaned ones it was 0.10 and most samples were no ball.
+  `anonymize.py` is the older, weaker blur; it only serves the training option "anonymized training images" and must not be used for sharing.
 - The picture editor's shortcuts are global; `setEditorKeys(false)` keeps them off where no picture is edited.
 - Browser tests after a build (need Playwright, not part of the Python run): `tests/editor-ui.mjs`, `tests/steps-ui.mjs`.
 - Class names are ours and fixed per sport. Foreign names are only dealt with at import: `/api/import-classes` opens the picker and

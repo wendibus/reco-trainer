@@ -64,6 +64,7 @@ from clear_view import (  # standard library only: the field without players, fi
     clear_view_for_frame,
     detect_field_for_frame,
 )
+from share_export import share_answer, share_info, share_picture, share_prepare_job  # standard library only
 from hard_cases import (  # standard library only: pictures the model has trouble with
     add_hard_case_video,
     adopt_hard_cases_job,
@@ -2123,7 +2124,7 @@ def export_result_for_ui(root: Path, summary: dict) -> dict:
     return {
         "kind": "dataset-export", "name": summary.get("name"), "folder": summary.get("folder"), "zip": summary.get("zip"),
         "images": summary.get("images"), "annotations": summary.get("annotations"), "anonymized": summary.get("anonymized"),
-        "excludedFrames": [item.get("frameID") for item in summary.get("excludedForReview") or []],
+        "leftOut": summary.get("leftOut") or 0,
         "models": summary.get("models") or [],
     }
 
@@ -2139,12 +2140,12 @@ def consistency_message(summary: dict) -> str:
 
 
 def export_message(summary: dict) -> str:
-    held = len(summary.get("excludedForReview") or [])
+    held = summary.get("leftOut") or 0
     return localized(
-        f"Datensatz exportiert: {summary.get('images')} Bilder, {summary.get('annotations')} Boxen." + (f" {held} Bilder wurden zur Prüfung zurückgehalten." if held else ""),
-        f"Dataset exported: {summary.get('images')} images, {summary.get('annotations')} boxes." + (f" {held} images were held back for review." if held else ""),
-        f"Conjunto exportado: {summary.get('images')} imágenes, {summary.get('annotations')} cuadros." + (f" {held} imágenes quedaron retenidas para revisión." if held else ""),
-        f"Jeu de données exporté : {summary.get('images')} images, {summary.get('annotations')} boîtes." + (f" {held} images ont été retenues pour vérification." if held else ""),
+        f"Datensatz exportiert: {summary.get('images')} Bilder, {summary.get('annotations')} Boxen." + (f" {held} Bilder sind nicht dabei." if held else ""),
+        f"Dataset exported: {summary.get('images')} images, {summary.get('annotations')} boxes." + (f" {held} images were left out." if held else ""),
+        f"Conjunto exportado: {summary.get('images')} imágenes, {summary.get('annotations')} cuadros." + (f" {held} imágenes se quedaron fuera." if held else ""),
+        f"Jeu de données exporté : {summary.get('images')} images, {summary.get('annotations')} boîtes." + (f" {held} images ont été laissées de côté." if held else ""),
     )
 
 
@@ -2295,16 +2296,9 @@ def ml_action(action: str, payload: dict) -> None:
                 formats = [item for item in payload.get("formats") or ["yolo", "coco"] if item in {"yolo", "coco"}] or ["yolo", "coco"]
                 args = ["export-dataset", "--project", str(root), "--formats", ",".join(formats), "--app-version", app_version(), "--language", language]
                 if anonymized:
-                    args += ["--anonymize", "--method", "pixelate" if payload.get("method") == "pixelate" else "gaussian"]
-                    if payload.get("includeText"):
-                        args.append("--include-text")
-                    if payload.get("detectPeople", True):
-                        args.append("--detect-people")
+                    args.append("--draft")
                 if payload.get("zip", True):
                     args.append("--zip")
-                vlm_sample = float(payload.get("vlmSample") or 0)
-                if anonymized and 0 < vlm_sample <= 1:
-                    args += ["--vlm-sample", f"{vlm_sample:.2f}", "--vlm-model", "qwen3.5-9b-vlm" if payload.get("vlmModel") == "qwen3.5-9b-vlm" else "qwen3.5-4b-vlm"]
             elif action == "download-models":
                 ids = [str(item) for item in payload.get("ids") or [] if re.fullmatch(r"[a-z0-9-]{1,60}", str(item))]
                 if not ids:
@@ -3047,12 +3041,14 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if route.path in {"/api/hard-cases/image", "/api/reco-view/image", "/api/reco-view/preview"}:
+        if route.path in {"/api/hard-cases/image", "/api/reco-view/image", "/api/reco-view/preview", "/api/share/image"}:
             root = STATE.project_root
             query = {key: values[0] for key, values in parse_qs(route.query).items()}
             try:
                 if route.path == "/api/reco-view/preview":
                     target = reco_view_preview(query.get("camera", ""), query.get("at", "0"), query.get("offset", "0")) if root else None
+                elif route.path == "/api/share/image":
+                    target = share_picture(root, query.get("id", "")) if root else None
                 else:
                     find = hard_case_image if route.path == "/api/hard-cases/image" else reco_view_picture
                     target = find(root, query.get("file", "")) if root else None
@@ -3296,6 +3292,13 @@ class Handler(BaseHTTPRequestHandler):
                 video = simulation_video(payload)
                 job = JOBS.submit("simulate-ball-tracking", simulate_ball_tracking, video, payload)
                 self.json_response({"ok": True, "video": str(video), "job": job})
+            elif self.path == "/api/share":
+                self.json_response({"ok": True, **share_info()})
+            elif self.path == "/api/share/prepare":
+                self.json_response({"ok": True, "job": JOBS.submit("share-prepare", share_prepare_job, payload)})
+            elif self.path == "/api/share/answer":
+                share_answer(payload)
+                self.json_response({"ok": True})
             elif self.path == "/api/hard-cases":
                 self.json_response({"ok": True, **hard_cases_info()})
             elif self.path == "/api/hard-cases/video":

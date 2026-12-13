@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AugmentationStudio } from './AugmentationStudio';
 import BenchmarkPanel from './BenchmarkPanel';
 import BallTrackingPlayer, { type BallTrackingProps } from './BallTrackingPlayer';
+import ShareView from './ShareView';
 import RecoView, { recoViewTitle, singleVideoText } from './RecoView';
 import './steps.css';
 import { type Trainer } from './useTrainer';
@@ -22,6 +23,7 @@ export default function ToolView({ trainer }: { trainer: Trainer }) {
   if (workspaceView === 'augment') return <AugmentationStudio language={language} api={api} busy={isWorking} modelSize={modelSize} post={post} projectKey={`${worker?.projectRoot ?? ''}|${worker?.mlReady ? 1 : 0}`} />;
   if (workspaceView === 'benchmark') return <BenchmarkPanel language={language} busy={isWorking} operation={worker?.operation} progress={worker?.progress ?? 0} message={worker?.message} error={worker?.error} log={worker?.log} frameCount={stats.frameCount} automaticCount={stats.automaticCount} sport={worker?.sport ?? sport} sportLabel={sportName} models={worker?.modelLibrary?.packages ?? []} benchmark={worker?.benchmark} post={post} />;
   if (workspaceView === 'simulation') return <Tracking trainer={trainer} />;
+  if (workspaceView === 'share') return <div className="reco-classic"><div className="steps-page embedded"><ShareView key={worker?.projectRoot} trainer={trainer} /></div></div>;
   return null;
 }
 

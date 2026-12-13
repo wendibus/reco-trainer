@@ -93,13 +93,6 @@ class AnonymizerTests(unittest.TestCase):
         self.assertEqual(report.heads, 1)
         self.assertFalse(np.array_equal(result[45:60, 240:270], image[45:60, 240:270]))
 
-    def test_head_mosaic_shows_the_largest_people_enlarged(self):
-        image = textured_image()
-        people = [(10.0, 10.0, 20.0, 60.0), (100.0, 60.0, 60.0, 180.0), (200.0, 20.0, 30.0, 90.0)]
-        mosaic = ml_worker.head_mosaic(image, people, tiles=2, tile=128)
-        self.assertEqual(mosaic.shape, (128, 256, 3))  # the two largest people, side by side
-        self.assertIsNone(ml_worker.head_mosaic(image, []))
-
     def test_unknown_method_is_rejected(self):
         with self.assertRaises(ValueError):
             anonymize.Anonymizer(face_model=None, method="black-box")
@@ -144,8 +137,7 @@ class ExportDatasetTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def run_export(self, **overrides) -> dict:
-        values = dict(project=str(self.project), formats="yolo,coco", anonymize=False, method="gaussian", include_text=False,
-                      detect_people=False, detector_size="auto", zip=True, app_version="9.9.9", language="en")
+        values = dict(project=str(self.project), formats="yolo,coco", draft=False, zip=True, app_version="9.9.9", language="en")
         values.update(overrides)
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
@@ -190,21 +182,6 @@ class ExportDatasetTests(unittest.TestCase):
                 self.run_export()
         leftovers = sorted(path.name for path in (self.project / "exports" / "datasets").iterdir())
         self.assertEqual(leftovers, [])
-
-    @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
-    def test_anonymized_export_blurs_heads_and_keeps_labels(self):
-        with mock.patch.object(ml_worker, "download_registry_model", lambda *_args, **_kwargs: None):
-            summary = self.run_export(anonymize=True, formats="coco", zip=False)
-        folder = Path(summary["folder"])
-        coco = json.loads((folder / "train" / "_annotations.coco.json").read_text())
-        self.assertEqual(len(coco["annotations"]), 2 * len(coco["images"]))
-        exported = cv2.imread(str(folder / "train" / coco["images"][0]["file_name"]))
-        original = textured_image()
-        self.assertFalse(np.array_equal(exported[60:75, 110:150], original[60:75, 110:150]))
-        metadata = json.loads((folder / "metadata.json").read_text())
-        self.assertTrue(metadata["anonymization"]["enabled"])
-        self.assertEqual(metadata["anonymization"]["method"], "gaussian")
-
 
     @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
     def test_training_augmentation_anonymizes_copies_never_the_original_frames(self):

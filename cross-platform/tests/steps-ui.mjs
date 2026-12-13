@@ -22,7 +22,7 @@ try {
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
   const second = { ...frame('three', [box('b3', 'ball', 0.9)]), videoID: 'second', videoName: 'b.mp4' };
-  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const hardCases = []; const reco = { files: {}, duration: 5400, offset: 0, field: false, result: null, ball: true }; let clearView = false; const more = [];
+  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const hardCases = []; const share = { items: [], videoAreas: {} }; const reco = { files: {}, duration: 5400, offset: 0, field: false, result: null, ball: true }; let clearView = false; const more = [];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -39,6 +39,9 @@ try {
     if (path === '/api/reco-view/start') { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: {} }); }
     if (path === '/api/reco-view/pick') reco.files[route.request().postDataJSON().part] = { name: 'x', found: true };
     if (path.startsWith('/api/reco-view')) return route.fulfill({ json: reco });
+    if (path === '/api/share') return route.fulfill({ json: share });
+    if (path === '/api/share/image') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
+    if (path.startsWith('/api/share/') || path === '/api/export-dataset') { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: {} }); }
     if (path === '/api/hard-cases') return route.fulfill({ json: { cases: hardCases, videos: [{ id: 'vid', name: 'a.mp4', images: 2, found: true }, { id: 'gone', name: 'gone.mp4', images: 4, found: false }], modelKnowsBall: true } });
     if (path === '/api/hard-cases/image') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
     if (path.startsWith('/api/hard-cases/')) { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: {} }); }
@@ -230,6 +233,28 @@ try {
   assert.equal(calls[2][1].id, 'lost'); assert(Math.abs(calls[2][1].answer.x + calls[2][1].answer.width / 2 - 400) < 2, JSON.stringify(calls[2]));
   await page.getByRole('button', { name: 'Add 3 images' }).click(); await page.getByRole('button', { name: 'Go to checking' }).waitFor();
   assert.equal(calls.at(-1)[0], '/api/hard-cases/adopt');
+
+  // Sharing a dataset: prepare, look at every image, cover something, create it from the approved ones.
+  calls.length = 0; await tool('Export dataset'); await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByRole('button', { name: 'Prepare images' }).click();
+  for (let i = 0; i < 20 && !calls.length; i += 1) await page.waitForTimeout(100);
+  assert.equal(calls[0][0], '/api/share/prepare');
+  const shared = (id, look) => ({ id, key: id, video: 'vid', videoName: 'a.mp4', width: 800, height: 400, look, areas: [], answer: null });
+  share.items.push(shared('plain', []), shared('odd', [[.4, .4, .1, .1]]));
+  await page.reload(); await tool('Export dataset'); await page.getByRole('button', { name: 'Continue', exact: true }).click(); calls.length = 0;
+  await page.getByText(/please look closely/).waitFor(); // the one with a place to look at comes first
+  await page.getByRole('button', { name: 'In the whole video' }).click();
+  const shot = await page.locator('.share .hard-picture').boundingBox();
+  await page.mouse.move(shot.x + shot.width * .3, shot.y + shot.height * .5); await page.mouse.down(); await page.mouse.move(shot.x + shot.width * .5, shot.y + shot.height * .6, { steps: 3 }); await page.mouse.up();
+  await page.locator('.hard-picture .share-cover').waitFor();
+  await page.keyboard.press('Enter'); await page.getByText('1 of 2 checked').waitFor();
+  await page.locator('.hard-picture .share-cover').waitFor(); // the same camera is covered in the next image too
+  await page.keyboard.press('0'); await page.getByRole('heading', { name: 'All images checked' }).waitFor();
+  assert.equal(calls[0][1].scope, 'video'); assert.equal(calls[0][1].areas.length, 1);
+  assert.deepEqual(calls.slice(1).map(([, data]) => [data.id, data.answer]), [['odd', 'good'], ['plain', 'out']]);
+  await page.getByRole('button', { name: 'Create dataset with 1 image' }).click();
+  for (let i = 0; i < 20 && calls.length < 4; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual([calls[3][0], calls[3][1].anonymize], ['/api/export-dataset', true]);
 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Back to the previous interface' }).click();

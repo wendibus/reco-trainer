@@ -110,11 +110,11 @@ python3 ml_worker.py import-labels --project "/path/to/videos/.reco-training" --
 
 - **Formats:** YOLO (Ultralytics: `data.yaml`, `images/<train|val|test>`, `labels/...`) and/or COCO (Roboflow / RF-DETR: `<train|valid|test>/_annotations.coco.json`). The split is made per video, as for training, so frames of one video never end up in both training and test.
 - **Neutral file names** (`frame-<id>.jpg`): no video names, source paths or project data. `metadata.json` records the Reco Trainer version, classes, split sizes, the anonymization method and every model used with its license. Optionally a ZIP file is created.
-- **Anonymized** (needs "Set up ML"): heads and faces are strongly **blurred** (or **pixelated**) inside soft-edged ellipses – never covered with boxes, so a head keeps its shape and the data stays useful for training. Covered are the head of every labelled person, people without a label such as spectators and the bench (found with the RF-DETR COCO base model), and faces found by YuNet. **Jersey numbers and the scoreboard** can be hidden too (off by default). The ball and all labels stay unchanged.
-- After blurring, the face detector runs again. A frame where it still finds an uncovered face is **not exported**; it is listed after the export (and in `<export>.review.json` next to, not inside, the export) so you can check it, label the person and export again.
+- **For sharing, without personal data** (needs "Set up ML"): works on copies. Heads (found by body pose, also from behind), shirts with number and name, and writing are smoothed until only colour and shape are left; people without a box are removed. Labels stay unchanged. **You look at every image** and can cover logos by hand; only approved images are exported.
+- After cleaning, faces and people are searched again. Images where something still stands out come first in the review, with the place outlined.
 - **Anonymized training images:** in the training options, a share of the training images (10, 25 or 50 %) can be trained with blurred heads, so a model also handles anonymized images. The original frames are never changed.
 
-Automatic anonymization is very good but not perfect - check samples before you share a dataset.
+No program can promise that an image is truly anonymous. If in doubt, leave it out.
 
 ## Consistency check
 
@@ -169,10 +169,11 @@ A second optional exception, also only after you agree in the dialog: **Labeling
 |---|---|---|
 | RF-DETR Nano / Small / Medium / Large (COCO) | training base, labeling, finding people for anonymization | Apache-2.0 |
 | YuNet face detector (OpenCV Zoo) | anonymization | MIT |
+| RF-DETR Keypoint (COCO) | finding heads for anonymization | Apache-2.0 |
 | PP-OCRv3 text detector (OpenCV Zoo) | hiding text (optional) | Apache-2.0 |
 | SAM 2.1 Hiera Small / Base+ | refining boxes (optional), Augmentation Studio masks | Apache-2.0 |
 | LaMa (ONNX by Carve) | empty-hall plates in the Augmentation Studio | Apache-2.0 |
-| Qwen3.5-4B / 9B (GGUF by unsloth) | consistency check, anonymization check (optional) | Apache-2.0 |
+| Qwen3.5-4B / 9B (GGUF by unsloth) | consistency check (optional) | Apache-2.0 |
 | Qwen4-35B-A3B, Qwen3.6-35B-A3B (GGUF by unsloth) | deciding vote in labeling (optional) | Apache-2.0 |
 | llama.cpp `llama-server` (b13146; Metal, CUDA, Vulkan or CPU build) | runs the VLM locally | MIT |
 | ONNX Runtime (`onnxruntime`, installed by **Set up ML** from PyPI) | imported ONNX models, RF-DETR on AMD/Intel graphics | MIT |

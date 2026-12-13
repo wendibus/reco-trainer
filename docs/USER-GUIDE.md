@@ -264,6 +264,18 @@ This panel plays back a section of a video frame by frame, running the active mo
 
 **Compare two models.** Click **Compare two models** to get two players side by side, A and B. Each side has its own model (the active model or any library model with a ball class, including imported ONNX YOLO models) and its own video; **Same video as A** runs the right-hand model on exactly the clip from the left. Both sides play on one shared timeline, so a shorter clip holds its last frame. Under each player you see how often the ball was tracked, detected, interpolated, held or lost, plus the average confidence. On the same video, a line below also counts the frames where both models, only A, or only B found the ball. Choosing a model here does not change the active model.
 
+### Share a dataset without personal data
+
+**Tools → Export dataset → For sharing, without personal data** (previous interface: **Export dataset**) works on copies; your own images never change.
+
+1. **Prepare images.** Heads are found by body pose, so also from behind or bent over. Heads, shirts with number and name, and writing are smoothed until only colour and shape are left. People without a box (spectators, bench, officials' table) are removed and the background is filled in. This takes about 10 seconds per image.
+2. **Look at every image.** Images with places the program is unsure about come first, outlined in yellow. **Enter** approves an image, **0** leaves it out. Drag a frame over a logo or banner to cover it, in this image or in the whole video when the camera does not move. A box that lies mostly under a covered area is left out of the labels.
+3. **Create the dataset.** Only approved images go into the ZIP file (YOLO and COCO). If you change an image or its boxes afterwards, it has to be prepared and approved again.
+
+**Training with such a dataset** works as well as with the originals (measured on one match, 59 training images), but the images used for checking should include some unchanged ones of your own. Otherwise the confidence threshold comes out far too low and heads or bags are taken for the ball.
+
+The ZIP file contains no video names, folders or camera data. No program can promise that an image is truly anonymous: somebody who was at the match may still recognize the scene or the hall. If in doubt, leave the image out, above all with children.
+
 ### Ball tracking as in Reco
 
 **Tools → Ball tracking as in Reco** (in the previous interface: **Simulate ball tracking**) shows what the Reco camera app will do with your model. It needs three files: the original video of the left camera, the original video of the right camera, and the JSON file Reco saved when it calibrated the match. Files in the working folder whose names say what they are (left/right, links/rechts …) are suggested. A finished panorama cannot be used, because Reco never searches one.

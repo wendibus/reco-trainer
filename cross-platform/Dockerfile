@@ -17,7 +17,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/reco-trainer
-COPY local_worker.py worker_base.py worker_state.py graphics_card.py worker_run.py gpu_jobs.py video_files.py project_store.py torch_setup.py ml_labeling.py label_vote.py onnx_info.py ml_worker.py amd_training.py dataset_split.py reco_export.py anonymize.py teachers.py augment_studio.py model_hub.py vlm.py gpu_diagnosis.py field_geometry.py field_detect.py clear_view.py hard_cases.py reco_view.py reco_watch.py training_tiles.py sam3_labeler.py yolo_training.py model_registry.json package.json ./
+COPY local_worker.py worker_base.py worker_state.py graphics_card.py worker_run.py gpu_jobs.py video_files.py project_store.py torch_setup.py ml_labeling.py label_vote.py onnx_info.py ml_worker.py amd_training.py dataset_split.py reco_export.py anonymize.py teachers.py augment_studio.py model_hub.py vlm.py gpu_diagnosis.py field_geometry.py field_detect.py clear_view.py hard_cases.py share_export.py privacy_clean.py reco_view.py reco_watch.py training_tiles.py sam3_labeler.py yolo_training.py model_registry.json package.json ./
 COPY docker ./docker
 COPY --from=ui /build/ui ./ui
 

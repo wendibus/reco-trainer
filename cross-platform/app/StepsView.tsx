@@ -9,6 +9,7 @@ import StepVideos from './StepVideos';
 import { stepText } from './stepText';
 import ToolView, { trackingProps } from './ToolView';
 import CompareModels from './CompareModels';
+import ShareView from './ShareView';
 import HardCasesView, { hardCasesIntro, hardCasesTitle } from './HardCasesView';
 import RecoView, { recoViewTitle } from './RecoView';
 import { gpuText } from './GpuDialogs';
@@ -102,6 +103,7 @@ export default function StepsView({ trainer, onClassic }: { trainer: Trainer; on
     {(!workerOnline || worker?.error) && <div className="steps-error" role="alert">{workerOnline ? worker?.error : t.offline}</div>}
     <div className="steps-main">{workspaceView === 'benchmark' ? <CompareModels trainer={trainer} go={go} />
       : workspaceView === 'simulation' ? <RecoView key={worker?.projectRoot} {...trackingProps(trainer)} onHardCases={() => setWorkspaceView('hard-cases')} />
+      : workspaceView === 'share' ? <ShareView key={worker?.projectRoot} trainer={trainer} />
       : workspaceView === 'hard-cases' ? <HardCasesView key={worker?.projectRoot} trainer={trainer} go={go} />
       : sideView ? <div className="steps-tool"><ToolView trainer={trainer} /></div> : <Step trainer={trainer} go={go} onNewProject={() => setNewProject(true)} />}</div>
   </main>;
