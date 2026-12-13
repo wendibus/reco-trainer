@@ -25,7 +25,9 @@ export type Handle = 'nw' | 'ne' | 'sw' | 'se';
 export type ModelSize = 'nano' | 'small' | 'medium' | 'large';
 
 export type LocalAnnotation = { id: string; category: string; x: number; y: number; width: number; height: number; source: string; confidence?: number | null };
-export type LocalFrame = { id: string; relativePath: string; videoID?: string; videoName: string; timestamp: number; width: number; height: number; annotations: LocalAnnotation[]; reviewStatus?: 'candidate' | 'reviewed'; emptyConfirmed?: boolean; heldOut?: boolean; reviewFlags?: string[]; vlmCheck?: { comment?: string; missing?: number; duplicates?: number; model?: string }; consistencySuggestion?: { add?: Array<Omit<LocalAnnotation, 'id' | 'source'>>; source?: string } };
+/** Where new videos come from: single files, a folder, or the working folder itself. */
+export type VideoPick = 'files' | 'folder' | 'working';
+export type LocalFrame = { id: string; relativePath: string; videoID?: string; videoName: string; timestamp: number; width: number; height: number; annotations: LocalAnnotation[]; reviewStatus?: 'candidate' | 'reviewed'; emptyConfirmed?: boolean; heldOut?: boolean; mlLabeling?: { crop?: boolean }; reviewFlags?: string[]; vlmCheck?: { comment?: string; missing?: number; duplicates?: number; model?: string }; consistencySuggestion?: { add?: Array<Omit<LocalAnnotation, 'id' | 'source'>>; source?: string } };
 type TrainingResult = { completedAt: string; model: string; device: string; epochsRequested: number; frameCount: number; annotatedFrames: number; annotationCount: number; classes: string[]; splits: Record<string, number>; independentTest: boolean; checkpoint?: string | null; continuedFrom?: string | null; validationMetrics?: Record<string, number> };
 type PerClassBenchmarkMetrics = { groundTruth: number; predictions: number; truePositives: number; falsePositives: number; falseNegatives: number; precision: number; recall: number; f1: number; ap50: number; meanIoU: number };
 type BenchmarkMetrics = { qualityScore: number; mAP50: number; precision: number; recall: number; f1: number; meanIoU: number; truePositives: number; falsePositives: number; falseNegatives: number; perClass?: Record<string, PerClassBenchmarkMetrics> };
@@ -214,7 +216,7 @@ export function useTrainer() {
   // Before pre-labelling: offer to set the field boundary first when there is none yet (once per session).
   const [fieldOffer, setFieldOffer] = useState<null | (() => void)>(null);
   const [fieldOfferSkipped, setFieldOfferSkipped] = useState(false);
-  const [addingVideos, setAddingVideos] = useState<MlLabelingInfo | null>(null);
+  const [addingVideos, setAddingVideos] = useState<(MlLabelingInfo & { pick: VideoPick }) | null>(null);
   const [mlLabeling, setMlLabeling] = useState<MlLabelingInfo | null>(null);
   const [workspaceView, setWorkspaceView] = useState<'training' | 'benchmark' | 'simulation' | 'augment'>('training');
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
@@ -500,6 +502,19 @@ export function useTrainer() {
     catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); return false; }
   }
 
+  /** Another project: from the list, the last one, or a new one. Answers with what went wrong, if anything. */
+  async function openProject(request: { id: string } | { last: true } | { name: string; sport: Sport; otherPlace: boolean }): Promise<string | null> {
+    try {
+      const { status } = await post('name' in request ? '/api/new-project' : '/api/open-project', request);
+      if (status?.sport) { setSport(status.sport as Sport); setCategory(status.sport === 'hockey' ? 'puck' : 'ball'); }
+      if (status?.framesPerVideo) setFramesPerVideo(status.framesPerVideo as number);
+      return null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!('name' in request)) setWorker((current) => current ? { ...current, error: message } : current);
+      return message;
+    }
+  }
   async function chooseFolder() {
     try {
       const result = await post('/api/select-folder');
@@ -587,10 +602,10 @@ export function useTrainer() {
   }
   /** ML labeling: folder dialog in the worker, then our dialog for area, number and classes. */
   /** Pick a foreign model or dataset; asks which class is what unless the names are ours already. */
-  async function chooseImport(kind: ImportClassesInfo['kind'], candidates = false) {
+  async function chooseImport(kind: ImportClassesInfo['kind'], candidates = false, includeUnlabelled = false) {
     try {
-      const info = { ...(await post('/api/import-classes', { kind, sport })) as unknown as ImportClassesInfo, candidates };
-      if (kind === 'dataset' && namesMatch(info)) await runML('/api/import-labels', { chosen: true, candidates, sport });
+      const info = { ...(await post('/api/import-classes', { kind, sport })) as unknown as ImportClassesInfo, candidates, includeUnlabelled };
+      if (kind === 'dataset' && namesMatch(info)) await runML('/api/import-labels', { chosen: true, candidates, includeUnlabelled, sport });
       else setImportClasses(info);
     } catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
   }
@@ -599,10 +614,14 @@ export function useTrainer() {
     try { setMlLabeling((await post(framesReady ? '/api/ml-labeling/info' : '/api/ml-labeling/select', { sport })) as unknown as MlLabelingInfo); }
     catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
   }
-  /** Four-step interface: pick a folder, then which videos and how many images. */
-  async function chooseNewVideos() {
-    try { setAddingVideos((await post('/api/ml-labeling/select', { sport })) as unknown as MlLabelingInfo); }
+  /** Four-step interface: pick videos anywhere, then how many images. */
+  async function chooseNewVideos(pick: VideoPick) {
+    try { setAddingVideos({ ...(await post('/api/ml-labeling/select', { sport, pick })) as unknown as MlLabelingInfo, pick }); }
     catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
+  }
+  /** True when the file has moved and the user has to point at it first. */
+  async function moreImages(videoID: string, count: number, locate: boolean) {
+    return Boolean((await post('/api/more-images', { videoID, count, locate }) as { needsFile?: boolean }).needsFile);
   }
   async function addVideos(videos: number[], count: number) {
     setAddingVideos(null);
@@ -867,7 +886,7 @@ export function useTrainer() {
     framesPerVideo, framesReady, ft, future, gesture, h, hardwareText, hintsEnabled, history, hubOpen, hubSharing,
     incompleteIds, independentCandidates, isFlaggedForReview, isWorking, jumpToPendingAuto, labelRest, labelStyle,
     language, languagePromptOpen, listedFrames, mlLabeling, mode, modelSize, modelUi, movePointer, navFrames,
-    addVideos, addingVideos, chooseNewVideos, setAddingVideos, chooseImport, importClasses, setImportClasses, navIndex, nextFlaggedAfter, onboardingChoiceOpen, openMlLabeling, pan, pendingAutoFrames, platform,
+    addVideos, openProject, moreImages, addingVideos, chooseNewVideos, setAddingVideos, chooseImport, importClasses, setImportClasses, navIndex, nextFlaggedAfter, onboardingChoiceOpen, openMlLabeling, pan, pendingAutoFrames, platform,
     post, preparePreview, projectClasses, px, recoExportOpen, redo, refine, refreshStatus, rejectAutomatic,
     removableUnlabelled, removeFieldGeometry, removeFrame, removeSelected, removeUnlabelledFrames,
     revealTrainingFolder, reviewCandidate, reviewFlagLabel, reviewProposal, reviewing, rl, runML, samVotes,

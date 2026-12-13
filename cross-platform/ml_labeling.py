@@ -29,7 +29,7 @@ import vlm
 from graphics_card import detect_nvidia_gpu_name, detected_tier, hardware_summary, nvidia_vram_gb
 from project_store import load_project, model_library_snapshot, SPORT_CATEGORIES, tier_argument, trained_classes
 from torch_setup import ensure_cuda_torch
-from video_files import extract_frames_for_video, native_frame_extractor
+from video_files import discover_videos, extract_frames_for_video, media_info, native_frame_extractor
 from worker_base import (
     atomic_json,
     backup_project,
@@ -174,6 +174,26 @@ def video_key(video: Path) -> str:
     return hashlib.sha256(str(video).encode("utf-8")).hexdigest()[:12]
 
 
+def same_recording(first: str, second: str) -> bool:
+    """Two names of what is probably one recording: "game.mov", "game.mp4", "game.converted.mp4"."""
+    one, two = (Path(name).stem.casefold() for name in (first, second))
+    return one == two or one.startswith(two + ".") or two.startswith(one + ".")
+
+
+def video_list(project: dict) -> list[dict]:
+    """The chosen videos. known: already in the project. twin: probably another copy of a video that
+    is in the project or further up in the list - it can be added, but only on purpose."""
+    frames = project.get("frames") or []
+    known = {str(frame.get("videoID")) for frame in frames}
+    names = {str(frame.get("videoName") or "") for frame in frames} - {""}
+    result: list[dict] = []
+    for index, (video, duration, width, height) in enumerate(ML_LABELING["videos"]):
+        twin = next((name for name in sorted(names) if same_recording(name, video.name)), None) \
+            or next((item["name"] for item in result if same_recording(item["name"], video.name) and abs(item["duration"] - duration) < 2), None)
+        result.append({"index": index, "name": video.name, "duration": duration, "width": width, "height": height, "known": video_key(video) in known, "twin": twin})
+    return result
+
+
 def add_videos_job(payload: dict) -> None:
     """Take images from the chosen videos (ML_LABELING) into the project, nothing else: they are
     labelled afterwards like every other image. Named as "Prepare working folder" names them."""
@@ -225,6 +245,7 @@ def add_videos_job(payload: dict) -> None:
         backup_project(root, "videos")
         project = load_project(root) or STATE.project
         project["frames"] = [*project.get("frames", []), *new_frames]
+        project.setdefault("videoSources", {}).update({video_key(info[0]): str(info[0]) for info in videos})
         project["updatedAt"] = utc_now()
         atomic_json(root / "project.json", project)
         written = []
@@ -246,6 +267,124 @@ def add_videos_job(payload: dict) -> None:
             path.unlink(missing_ok=True)
 
 
+def find_video_source(project: dict, video_id: str, working_folder: Path | None) -> Path | None:
+    """The file of a video in the project, if it is still where it was. Only its key is in the images;
+    the place is in videoSources since 0.39, earlier projects are searched in the working folder."""
+    remembered = (project.get("videoSources") or {}).get(video_id)
+    if remembered and Path(remembered).is_file():
+        return Path(remembered)
+    if working_folder is None or not working_folder.is_dir():
+        return None
+    return next((video for video in discover_videos(working_folder) if video_key(video) == video_id), None)
+
+
+def video_frames(project: dict, video_id: str) -> list[dict]:
+    """The images of a video that more images can be added to: not an import and not a cut-out."""
+    frames = [frame for frame in project.get("frames") or [] if str(frame.get("videoID")) == video_id]
+    if not frames or video_id.startswith("import-") or any((frame.get("mlLabeling") or {}).get("crop") for frame in frames):
+        raise RuntimeError(localized("Aus diesem Eintrag lassen sich keine weiteren Bilder holen.", "No more images can be taken from this entry.", "No se pueden extraer más imágenes de esta entrada.", "Impossible d’extraire d’autres images de cette entrée."))
+    return frames
+
+
+def check_same_video(project: dict, video_id: str, video: Path, root: Path) -> None:
+    """A file picked by hand has to be the video the images came from: same size, long enough."""
+    frames = video_frames(project, video_id)
+    _ffmpeg, apple_extractor = ml_labeling_extractors(root)
+    duration, width, height = media_info(video, apple_extractor)
+    if (width, height) != (frames[0].get("width"), frames[0].get("height")) or duration + 1 < max(float(frame.get("timestamp") or 0) for frame in frames):
+        raise RuntimeError(localized(
+            f"{video.name} ist ein anderes Video: Bildgröße oder Länge passen nicht.", f"{video.name} is a different video: image size or length do not match.",
+            f"{video.name} es otro vídeo: el tamaño o la duración no coinciden.", f"{video.name} est une autre vidéo : la taille ou la durée ne correspondent pas.",
+        ))
+
+
+def moments_between(taken: list[float], duration: float, count: int, closed: tuple[float, float] | None = None) -> list[float]:
+    """`count` new moments of a video, each in the middle of the widest gap left. closed: a stretch
+    that belongs to the independent test; nothing for training may come from there."""
+    edges = sorted({0.0, *(min(max(moment, 0.0), duration) for moment in taken), duration})
+    gaps = [(b - a, a, b) for a, b in zip(edges, edges[1:]) if not (closed and a < closed[1] and b > closed[0])]
+    moments: list[float] = []
+    while gaps and len(moments) < count:
+        width, start, end = max(gaps)
+        if width < 0.4:
+            break
+        gaps.remove((width, start, end))
+        middle = (start + end) / 2
+        moments.append(middle)
+        gaps += [(middle - start, start, middle), (end - middle, middle, end)]
+    return sorted(moments)
+
+
+def more_images_job(payload: dict) -> None:
+    written: list[Path] = []
+    try:
+        root, video_id, video = STATE.project_root, str(payload["videoID"]), Path(str(payload["video"]))
+        project = load_project(root) if root is not None else None
+        if root is None or project is None:
+            raise RuntimeError(localized("Zuerst ein Trainingsprojekt öffnen.", "Open a training project first.", "Primero abre un proyecto de entrenamiento.", "Ouvrez d’abord un projet d’entraînement."))
+        earlier = video_frames(project, video_id)
+        try:
+            count = max(1, min(1000, int(payload.get("count") or 30)))
+        except (TypeError, ValueError):
+            count = 30
+        STATE.update(operation="extracting", busy=True, progress=0.0, error=None, log=[], detail=None, stage=None, message=localized(f"Hole Bilder aus {video.name}", f"Taking images from {video.name}", f"Extrayendo imágenes de {video.name}", f"Extraction des images de {video.name}"))
+        ffmpeg, apple_extractor = ml_labeling_extractors(root)
+        duration, width, height = media_info(video, apple_extractor)
+        test = [float(frame.get("timestamp") or 0) for frame in earlier if frame.get("heldOut")]
+        all_test = len(test) == len(earlier)
+        closed = (min(test) - 5, max(test) + 5) if test and not all_test else None
+        moments = moments_between([float(frame.get("timestamp") or 0) for frame in earlier], duration, count, closed)
+        if not moments:
+            raise RuntimeError(localized("In diesem Video ist kein Platz für weitere Bilder: Sie lägen zu dicht beieinander.", "There is no room for more images in this video: they would be too close together.", "No caben más imágenes en este vídeo: estarían demasiado juntas.", "Plus de place pour d’autres images dans cette vidéo : elles seraient trop proches."))
+        name, started, tag = str(earlier[0].get("videoName") or video.name), time.time(), uuid.uuid4().hex[:6]
+        new_frames: list[dict] = []
+        for index, moment in enumerate(moments):
+            raise_if_cancelled()
+            STATE.update(progress=min(0.99, index / len(moments)), detail={"phase": "extract", "videoIndex": 1, "videoCount": 1, "videoName": name, "framesDone": index, "framesTarget": len(moments), "startedAt": started})
+            prefix = f"{video_id}-{tag}-{index:04d}"
+            generated, _rate, out_width, out_height = extract_frames_for_video(
+                video, duration, width, height, 1, root / "frames", prefix, ffmpeg, apple_extractor,
+                localized("Bildextraktion fehlgeschlagen", "Image extraction failed", "La extracción de imágenes falló", "L’extraction des images a échoué"),
+                section=(moment, 1.0, 1.0),
+            )
+            written += generated
+            new_frames += [{
+                "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{prefix}:1")), "relativePath": f"frames/{path.name}", "videoID": video_id, "videoName": name,
+                "timestamp": moment, "width": out_width, "height": out_height, "annotations": [],
+                **({"heldOut": True, "reviewStatus": "candidate"} if all_test else {}),
+            } for path in generated]
+        raise_if_cancelled()
+        if not new_frames:
+            raise RuntimeError(localized("Aus dem Video ließen sich keine Bilder lesen.", "No images could be read from the video.", "No se pudieron leer imágenes del vídeo.", "Aucune image n’a pu être lue dans la vidéo."))
+        backup_project(root, "mehr-bilder")
+        project = load_project(root) or project
+        frames = project.get("frames") or []
+        own = sorted([frame for frame in frames if str(frame.get("videoID")) == video_id] + new_frames, key=lambda frame: float(frame.get("timestamp") or 0))
+        first = next((position for position, frame in enumerate(frames) if str(frame.get("videoID")) == video_id), len(frames))
+        others = [frame for frame in frames[first:] if str(frame.get("videoID")) != video_id]
+        project["frames"] = [*frames[:first], *own, *others]
+        project.setdefault("videoSources", {})[video_id] = str(video)
+        project["updatedAt"] = utc_now()
+        atomic_json(root / "project.json", project)
+        written = []
+        STATE.update(project=project, operation="ready", busy=False, progress=1.0, detail=None, message=localized(
+            f"{len(new_frames)} Bilder aus {name} hinzugefügt.", f"{len(new_frames)} images from {name} added.",
+            f"{len(new_frames)} imágenes de {name} añadidas.", f"{len(new_frames)} images de {name} ajoutées.",
+        ))
+    except OperationCancelled:
+        STATE.update(operation="cancelled", busy=False, progress=0.0, detail=None, error=None, message=localized(
+            "Abgebrochen. Das Projekt ist unverändert.", "Cancelled. The project is unchanged.", "Cancelado. El proyecto no ha cambiado.", "Annulé. Le projet est inchangé.",
+        ))
+    except Exception as error:
+        STATE.append_log(str(error))
+        STATE.update(operation="error", busy=False, detail=None, error=str(error), message=localized(
+            "Es konnten keine Bilder geholt werden.", "No images could be taken.", "No se pudieron extraer imágenes.", "Aucune image n’a pu être extraite.",
+        ))
+    finally:
+        for path in written:
+            path.unlink(missing_ok=True)
+
+
 def ml_labeling_info() -> dict:
     """What the labeling dialog offers: the chosen videos (if any), the images already in the project,
     the classes, and which of the three methods this computer and project have."""
@@ -255,10 +394,9 @@ def ml_labeling_info() -> dict:
     sport = str(project.get("sport") or "basketball")
     frames = [frame for frame in project.get("frames") or [] if not frame.get("emptyConfirmed")]
     trained = trained_classes(root, project)
-    known = {str(frame.get("videoID")) for frame in project.get("frames") or []}
     return {
         "folder": str(ML_LABELING["folder"] or ""),
-        "videos": [{"index": index, "name": video.name, "duration": duration, "width": width, "height": height, "known": video_key(video) in known} for index, (video, duration, width, height) in enumerate(ML_LABELING["videos"])],
+        "videos": video_list(project),
         "images": {
             "all": len(frames), "unlabelled": sum(1 for frame in frames if not frame.get("annotations")),
             "candidates": sum(1 for frame in frames if frame.get("reviewStatus") == "candidate"),

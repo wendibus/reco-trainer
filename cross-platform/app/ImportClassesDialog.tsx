@@ -5,7 +5,7 @@ import { categoryColor, type Language } from './useTrainer';
 export interface ImportClassesInfo {
   kind: 'onnx' | 'dataset'; fileName: string; categories: string[];
   classes: { name: string; suggested: string | null; count?: number }[];
-  inputSize?: number | null; license?: string; candidates?: boolean;
+  inputSize?: number | null; license?: string; candidates?: boolean; includeUnlabelled?: boolean;
 }
 
 /** Nothing to ask when every class already has one of our names. */
@@ -77,7 +77,7 @@ export default function ImportClassesDialog({ info, language, categoryName, onCa
   </li>;
   function submit() {
     if (model) onImport('/api/import-onnx', { chosen: true, name, inputSize, license, classNames: choices.join(',') });
-    else onImport('/api/import-labels', { chosen: true, candidates: Boolean(info.candidates), classChoice: Object.fromEntries(info.classes.map((item, index) => [item.name, choices[index] === IGNORED ? '' : choices[index]])) });
+    else onImport('/api/import-labels', { chosen: true, candidates: Boolean(info.candidates), includeUnlabelled: Boolean(info.includeUnlabelled), classChoice: Object.fromEntries(info.classes.map((item, index) => [item.name, choices[index] === IGNORED ? '' : choices[index]])) });
   }
   const folded = rows.filter(({ index }) => folds(index));
 

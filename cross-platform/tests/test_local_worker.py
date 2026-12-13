@@ -1115,7 +1115,7 @@ class ParityActionTests(unittest.TestCase):
         summary = {"imported": 2, "matched": 1, "duplicates": 1, "annotations": 7, "format": "yolo",
                    "skippedClasses": {"ghost": 2}, "imagesWithoutLabels": 0, "invalidLines": 0, "unreadableImages": 0}
 
-        def fake_run_json(command):
+        def fake_run_json(command, on_progress=None):
             commands.append(command)
             return summary
 

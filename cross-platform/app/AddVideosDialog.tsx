@@ -4,24 +4,24 @@ import type { Language } from './useTrainer';
 
 const text = {
   de: {
-    title: 'Videos hinzufügen', intro: 'Aus jedem Video werden Bilder geholt, gleichmäßig über die ganze Länge verteilt. Markiert werden sie danach im Schritt „Labeln“.',
-    known: 'Schon im Projekt', allKnown: 'Alle Videos aus diesem Ordner sind schon im Projekt.', count: 'Bilder je Video', total: (images: number) => `Zusammen ${images} Bilder`,
-    folder: 'Anderer Ordner', folderHint: 'Einen anderen Ordner mit Videos wählen.', cancel: 'Abbrechen', cancelHint: 'Schließen, ohne etwas hinzuzufügen.', add: 'Hinzufügen', addHint: 'Die Bilder aus den gewählten Videos holen.',
+    title: 'Videos hinzufügen', intro: 'Aus jedem Video werden Bilder ins Projekt geholt, gleichmäßig über die ganze Länge verteilt. Das Video selbst bleibt, wo es ist. Markiert werden sie danach im Schritt „Labeln“.',
+    known: 'Schon im Projekt', twin: (name: string) => `Wohl dieselbe Aufnahme wie „${name}“`, allKnown: 'Diese Videos sind alle schon im Projekt.', count: 'Bilder je Video', total: (images: number) => `Zusammen ${images} Bilder`,
+    folder: 'Andere auswählen', folderHint: 'Andere Videos auswählen.', cancel: 'Abbrechen', cancelHint: 'Schließen, ohne etwas hinzuzufügen.', add: 'Hinzufügen', addHint: 'Die Bilder aus den gewählten Videos holen.',
   },
   en: {
-    title: 'Add videos', intro: 'Images are taken from each video, evenly spread over its length. You label them afterwards in the “Label” step.',
-    known: 'Already in the project', allKnown: 'All videos from this folder are already in the project.', count: 'Images per video', total: (images: number) => `${images} images in total`,
-    folder: 'Other folder', folderHint: 'Choose another folder with videos.', cancel: 'Cancel', cancelHint: 'Close without adding anything.', add: 'Add', addHint: 'Take the images from the chosen videos.',
+    title: 'Add videos', intro: 'Images are taken from each video into the project, evenly spread over its length. The video itself stays where it is. You label them afterwards in the “Label” step.',
+    known: 'Already in the project', twin: (name: string) => `Probably the same recording as “${name}”`, allKnown: 'All these videos are already in the project.', count: 'Images per video', total: (images: number) => `${images} images in total`,
+    folder: 'Choose others', folderHint: 'Choose other videos.', cancel: 'Cancel', cancelHint: 'Close without adding anything.', add: 'Add', addHint: 'Take the images from the chosen videos.',
   },
   es: {
-    title: 'Añadir vídeos', intro: 'De cada vídeo se extraen imágenes repartidas por toda su duración. Después se etiquetan en el paso «Etiquetar».',
-    known: 'Ya está en el proyecto', allKnown: 'Todos los vídeos de esta carpeta ya están en el proyecto.', count: 'Imágenes por vídeo', total: (images: number) => `${images} imágenes en total`,
-    folder: 'Otra carpeta', folderHint: 'Elegir otra carpeta con vídeos.', cancel: 'Cancelar', cancelHint: 'Cerrar sin añadir nada.', add: 'Añadir', addHint: 'Extraer las imágenes de los vídeos elegidos.',
+    title: 'Añadir vídeos', intro: 'De cada vídeo se extraen imágenes para el proyecto, repartidas por toda su duración. El vídeo se queda donde está. Después se etiquetan en el paso «Etiquetar».',
+    known: 'Ya está en el proyecto', twin: (name: string) => `Probablemente la misma grabación que «${name}»`, allKnown: 'Todos estos vídeos ya están en el proyecto.', count: 'Imágenes por vídeo', total: (images: number) => `${images} imágenes en total`,
+    folder: 'Elegir otros', folderHint: 'Elegir otros vídeos.', cancel: 'Cancelar', cancelHint: 'Cerrar sin añadir nada.', add: 'Añadir', addHint: 'Extraer las imágenes de los vídeos elegidos.',
   },
   fr: {
-    title: 'Ajouter des vidéos', intro: 'Des images sont extraites de chaque vidéo, réparties sur toute sa durée. Tu les annotes ensuite à l’étape « Annoter ».',
-    known: 'Déjà dans le projet', allKnown: 'Toutes les vidéos de ce dossier sont déjà dans le projet.', count: 'Images par vidéo', total: (images: number) => `${images} images au total`,
-    folder: 'Autre dossier', folderHint: 'Choisir un autre dossier de vidéos.', cancel: 'Annuler', cancelHint: 'Fermer sans rien ajouter.', add: 'Ajouter', addHint: 'Extraire les images des vidéos choisies.',
+    title: 'Ajouter des vidéos', intro: 'Des images sont extraites de chaque vidéo pour le projet, réparties sur toute sa durée. La vidéo reste où elle est. Tu les annotes ensuite à l’étape « Annoter ».',
+    known: 'Déjà dans le projet', twin: (name: string) => `Sans doute le même enregistrement que « ${name} »`, allKnown: 'Toutes ces vidéos sont déjà dans le projet.', count: 'Images par vidéo', total: (images: number) => `${images} images au total`,
+    folder: 'Choisir d’autres', folderHint: 'Choisir d’autres vidéos.', cancel: 'Annuler', cancelHint: 'Fermer sans rien ajouter.', add: 'Ajouter', addHint: 'Extraire les images des vidéos choisies.',
   },
 } satisfies Record<Language, unknown>;
 
@@ -34,7 +34,7 @@ export default function AddVideosDialog({ info, language, api, framesPerVideo, o
 }) {
   const s = text[language];
   const fresh = info.videos.filter((video) => !video.known);
-  const [chosen, setChosen] = useState<number[]>(() => fresh.map((video) => video.index));
+  const [chosen, setChosen] = useState<number[]>(() => fresh.filter((video) => !video.twin).map((video) => video.index));
   const [count, setCount] = useState(String(framesPerVideo));
   const images = Math.min(5000, Math.max(4, Math.round(Number(count)) || 4));
 
@@ -45,7 +45,7 @@ export default function AddVideosDialog({ info, language, api, framesPerVideo, o
       <ul>{info.videos.map((video) => <li key={video.index} className={video.known ? 'known' : ''}><label>
         <input type="checkbox" checked={chosen.includes(video.index)} disabled={video.known} onChange={(event) => setChosen((current) => event.target.checked ? [...current, video.index] : current.filter((index) => index !== video.index))} />
         <img src={`${api}/api/ml-labeling/preview?video=${video.index}&at=0.50`} alt="" loading="lazy" />
-        <span><strong>{video.name}</strong><small>{video.known ? s.known : clock(video.duration)}</small></span>
+        <span><strong>{video.name}</strong><small>{video.known ? s.known : `${clock(video.duration)}${video.twin ? `. ${s.twin(video.twin)}` : ''}`}</small></span>
       </label></li>)}</ul>
       {fresh.length > 0 && <label className="add-videos-count">{s.count}<input type="number" min={4} max={5000} value={count} onChange={(event) => setCount(event.target.value)} onBlur={() => setCount(String(images))} /><small role="status">{s.total(images * chosen.length)}</small></label>}
       <div className="onnx-actions">

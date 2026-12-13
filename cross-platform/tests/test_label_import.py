@@ -489,6 +489,71 @@ class RefreshKeepsFramesOfMissingVideosTests(unittest.TestCase):
             ml_labeling.ML_LABELING.update(folder=None, videos=[])
             local_worker.STATE.update(**before)
 
+    def test_a_second_copy_of_a_recording_is_recognised(self):
+        import ml_labeling
+        for first, second, same in (("Game.mov", "game.mp4", True), ("Game.converted.mp4", "Game.mov", True), ("Game 1.mp4", "Game 10.mp4", False), ("Game.mp4", "Gameday.mp4", False)):
+            self.assertIs(ml_labeling.same_recording(first, second), same)
+        try:
+            ml_labeling.ML_LABELING["videos"] = [(Path("/x/a.mp4"), 60, 1, 1), (Path("/x/b.mp4"), 60, 1, 1), (Path("/x/b.converted.mp4"), 60.5, 1, 1), (Path("/y/b.mov"), 900, 1, 1)]
+            listed = ml_labeling.video_list({"frames": [{"videoID": "elsewhere", "videoName": "a.mov"}]})
+            self.assertEqual([video["twin"] for video in listed], ["a.mov", None, "b.mp4", None])
+            self.assertFalse(any(video["known"] for video in listed))
+        finally:
+            ml_labeling.ML_LABELING["videos"] = []
+
+    def test_new_moments_go_into_the_widest_gaps_and_never_into_the_test_part(self):
+        import ml_labeling
+        self.assertEqual(ml_labeling.moments_between([0, 10, 80], 100, 2), [45.0, 62.5])
+        moments = ml_labeling.moments_between([0, 50, 90, 95], 100, 20, closed=(85, 100))
+        self.assertEqual(len(moments), 20)
+        self.assertLess(max(moments), 85)
+        self.assertEqual(ml_labeling.moments_between([0, 0.3, 0.6], 0.9, 5), [])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg is not installed")
+    def test_videos_from_anywhere_and_more_images_after_the_video_moved(self):
+        local_worker = load_module("label_import_local_worker_more", ROOT / "local_worker.py")
+        import ml_labeling
+        before = {name: getattr(local_worker.STATE, name) for name in ("selected_folder", "project_root", "project", "operation", "busy", "error", "message", "progress")}
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary).resolve()
+                working, root = base / "work", base / "work" / ".reco-training"
+                working.mkdir()
+                for name, size in (("one.mp4", "320x180"), ("other.mp4", "160x90")):
+                    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=size={size}:rate=10:duration=20", "-pix_fmt", "yuv420p", str(base / name)], check=True)
+                shutil.copy(base / "other.mp4", working / "waiting.mp4")
+                local_worker.STATE.update(selected_folder=working, project_root=root, project=None, error=None)
+                self.assertEqual(local_worker.new_working_videos(), {"count": 1})
+                with unittest.mock.patch.dict(_os.environ, {"RECO_VIDEO_FILES": str(base / "one.mp4")}):
+                    info = local_worker.ml_labeling_select({"pick": "files", "sport": "handball"})
+                self.assertEqual(([video["name"] for video in info["videos"]], local_worker.STATE.project["sport"]), (["one.mp4"], "handball"))
+                self.assertEqual(local_worker.STATE.selected_folder, working)
+                ml_labeling.add_videos_job({"videos": [0], "framesPerVideo": 4})
+                project = ml_worker.load_json(root / "project.json")
+                key = project["frames"][0]["videoID"]
+                project["frames"][1]["annotations"] = [{"id": "box", "category": "ball"}]
+                ml_worker.atomic_json(root / "project.json", project)
+                local_worker.STATE.update(project=project)
+                (base / "one.mp4").rename(base / "moved.mp4")
+                self.assertEqual(local_worker.start_more_images({"videoID": key, "count": 3}), {"needsFile": True})
+                with unittest.mock.patch.dict(_os.environ, {"RECO_VIDEO_FILES": str(base / "other.mp4")}), self.assertRaises(RuntimeError):
+                    local_worker.start_more_images({"videoID": key, "count": 3, "locate": True})
+                ml_labeling.check_same_video(project, key, base / "moved.mp4", root)
+                with unittest.mock.patch.object(ml_labeling, "raise_if_cancelled", side_effect=[None, ml_labeling.OperationCancelled()]):
+                    ml_labeling.more_images_job({"videoID": key, "count": 3, "video": str(base / "moved.mp4")})
+                self.assertEqual(len(list((root / "frames").iterdir())), 4)
+                ml_labeling.more_images_job({"videoID": key, "count": 3, "video": str(base / "moved.mp4")})
+                self.assertIsNone(local_worker.STATE.error)
+                after = ml_worker.load_json(root / "project.json")
+                moments = [frame["timestamp"] for frame in after["frames"]]
+                self.assertEqual((len(moments), moments), (7, sorted(moments)))
+                self.assertEqual([frame for frame in after["frames"] if frame["id"] in {item["id"] for item in project["frames"]}], project["frames"])
+                self.assertTrue(all((root / frame["relativePath"]).is_file() for frame in after["frames"]))
+                self.assertEqual(ml_labeling.find_video_source(after, key, working), base / "moved.mp4")
+        finally:
+            ml_labeling.ML_LABELING.update(folder=None, videos=[])
+            local_worker.STATE.update(**before)
+
     def test_a_video_prepared_with_the_same_count_is_reused(self):
         local_worker = load_module("label_import_local_worker_reuse", ROOT / "local_worker.py")
         with tempfile.TemporaryDirectory() as temporary:

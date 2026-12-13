@@ -6,12 +6,15 @@ which runs as a script (__main__).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import field_geometry
 import teachers
+import vlm
 from worker_base import atomic_json, backup_project, utc_now
 from worker_state import STATE, localized
 
@@ -48,6 +51,77 @@ def project_root_for(folder: Path) -> Path:
             except OSError:
                 pass
     return root
+
+
+# --- projects opened before ---------------------------------------------------------------------
+
+MAX_RECENT_PROJECTS = 12
+
+
+def recent_projects_file() -> Path | None:
+    base = vlm.app_data_dir()
+    return base / "projects.json" if base is not None else None
+
+
+def recent_folders() -> list[Path]:
+    path = recent_projects_file()
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))["folders"] if path is not None else []
+        return [Path(str(entry)) for entry in entries][:MAX_RECENT_PROJECTS]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def remember_project(folder: Path) -> None:
+    """Newest first. Only a convenience: a computer where this cannot be written works the same."""
+    path = recent_projects_file()
+    if path is None:
+        return
+    folders = list(dict.fromkeys([str(folder), *(str(entry) for entry in recent_folders())]))[:MAX_RECENT_PROJECTS]
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(path, {"folders": folders})
+    except OSError:
+        pass
+
+
+def project_key(folder: Path) -> str:
+    return hashlib.sha256(str(folder).encode("utf-8")).hexdigest()[:12]
+
+
+def recent_projects(current: Path | None) -> list[dict]:
+    """For the project menu. A folder on a drive that is not connected stays in the list."""
+    result = []
+    for folder in recent_folders():
+        entry = {"id": project_key(folder), "name": folder.name, "place": str(folder.parent), "current": folder == current, "missing": not folder.is_dir(), "sport": None, "images": 0}
+        try:
+            project = json.loads((folder / ".reco-training" / "project.json").read_text(encoding="utf-8"))
+            entry.update(sport=project.get("sport"), images=len(project.get("frames") or []))
+        except (OSError, ValueError, AttributeError):
+            pass
+        result.append(entry)
+    return result
+
+
+def projects_home() -> Path:
+    """Where new projects go unless the user picks another place."""
+    configured = os.environ.get("RECO_PROJECTS_HOME")
+    if configured:
+        return Path(configured).expanduser()
+    documents = Path.home() / "Documents"
+    return (documents if documents.is_dir() else Path.home()) / "Reco Trainer"
+
+
+def new_project_folder(parent: Path, name: str) -> Path:
+    """An empty folder for a new project; never one that already holds something."""
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", name).strip(" .")[:80]
+    if not clean:
+        raise RuntimeError(localized("Bitte einen Namen eingeben.", "Please enter a name.", "Escribe un nombre.", "Veuillez saisir un nom."))
+    folder = parent / clean
+    if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
+        raise RuntimeError(localized(f"„{clean}“ gibt es dort schon. Bitte einen anderen Namen wählen.", f"“{clean}” already exists there. Please choose another name.", f"«{clean}» ya existe ahí. Elige otro nombre.", f"« {clean} » existe déjà à cet endroit. Choisissez un autre nom."))
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder.resolve()
 
 
 def start_empty_project(folder: Path, root: Path, sport: str) -> None:

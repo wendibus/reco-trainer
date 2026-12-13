@@ -67,6 +67,11 @@ from ml_labeling import (  # standard library only: labeling with SAM 3, the own
     ml_labeling_job,
     ML_LABELING_MAX_VIDEOS,
     add_videos_job,
+    check_same_video,
+    find_video_source,
+    more_images_job,
+    same_recording,
+    video_key,
     ml_labeling_preview,
     sam3_license_accepted,
 )
@@ -74,7 +79,13 @@ from project_store import (  # standard library only: project.json, classes, mod
     DEFAULT_FRAMES_PER_VIDEO,
     load_project,
     model_library_snapshot,
+    new_project_folder,
+    project_key,
     project_root_for,
+    projects_home,
+    recent_folders,
+    recent_projects,
+    remember_project,
     SPORT_CATEGORIES,
     start_empty_project,
     tier_argument,
@@ -479,10 +490,12 @@ def freeze_ground_truth() -> dict:
     return benchmark_snapshot(root)
 
 
-def choose_video_folder(*, expansion: bool = False, labels: bool = False, ml_labeling: bool = False) -> Path:
+def choose_video_folder(*, expansion: bool = False, labels: bool = False, ml_labeling: bool = False, project_place: bool = False) -> Path:
     """Native folder picker. labels=True picks a folder of images with YOLO-txt
     or COCO labels for "Import labels" instead of a video folder."""
-    if labels:
+    if project_place:
+        configured_folder = os.environ.get("RECO_PROJECT_PLACE")
+    elif labels:
         configured_folder = os.environ.get("RECO_LABEL_FOLDER")
     elif expansion:
         configured_folder = os.environ.get("RECO_EXPANSION_FOLDER") or os.environ.get("RECO_TEST_EXPANSION_FOLDER")
@@ -507,6 +520,9 @@ def choose_video_folder(*, expansion: bool = False, labels: bool = False, ml_lab
         "Selecciona una carpeta con vídeos deportivos nuevos aún no usados" if expansion else "Selecciona una carpeta con vídeos deportivos",
         "Sélectionnez un dossier contenant de nouvelles vidéos sportives pas encore utilisées" if expansion else "Sélectionnez un dossier contenant des vidéos sportives",
     )
+    if project_place:
+        dialog_title = "Select where the new project is stored"
+        prompt = localized("Auswählen, wo das neue Projekt gespeichert wird", "Select where the new project is stored", "Selecciona dónde guardar el proyecto nuevo", "Sélectionnez l’emplacement du nouveau projet")
     if configured_folder:
         selected = Path(configured_folder).expanduser().resolve()
     elif sys.platform == "darwin":
@@ -545,8 +561,109 @@ def choose_video_folder(*, expansion: bool = False, labels: bool = False, ml_lab
     return selected
 
 
+def select_video_files(several: bool = True) -> list[Path]:
+    """Native file picker for videos, wherever they are."""
+    configured = os.environ.get("RECO_VIDEO_FILES")
+    prompt = localized("Videos auswählen", "Select videos", "Selecciona vídeos", "Sélectionnez des vidéos") if several else localized("Video auswählen", "Select the video", "Selecciona el vídeo", "Sélectionnez la vidéo")
+    cancelled = localized("Videoauswahl wurde abgebrochen.", "Video selection was cancelled.", "Se canceló la selección del vídeo.", "La sélection de la vidéo a été annulée.")
+    names = sorted(extension.lstrip(".") for extension in VIDEO_EXTENSIONS)
+    if configured:
+        chosen = configured.split(os.pathsep)
+    else:
+        if sys.platform == "darwin":
+            types = ", ".join(f'"{name}"' for name in names)
+            choose = f'choose file with prompt "{prompt}" of type {{{types}}}'
+            # One path per line: a name may contain commas, which AppleScript uses between list items.
+            script = (
+                f'set chosen to {choose} with multiple selections allowed\nset paths to ""\n'
+                'repeat with item_ in chosen\nset paths to paths & POSIX path of item_ & linefeed\nend repeat\nreturn paths'
+            ) if several else f'POSIX path of ({choose})'
+            command = ["/usr/bin/osascript", "-e", script]
+        elif sys.platform == "win32":
+            powershell = shutil.which("powershell") or shutil.which("pwsh")
+            if not powershell:
+                raise RuntimeError(localized("PowerShell wurde für die Videoauswahl nicht gefunden.", "PowerShell was not found for video selection.", "No se encontró PowerShell para seleccionar el vídeo.", "PowerShell est introuvable pour la sélection de la vidéo."))
+            pattern = ";".join(f"*.{name}" for name in names)
+            command = [powershell, "-NoProfile", "-Command", (
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; "
+                "$dialog = New-Object System.Windows.Forms.OpenFileDialog; "
+                f"$dialog.Multiselect = ${'true' if several else 'false'}; $dialog.Filter = 'Videos ({pattern})|{pattern}'; "
+                "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.FileNames }"
+            )]
+        elif shutil.which("zenity"):
+            command = ["zenity", "--file-selection", f"--title={prompt}", "--file-filter=Videos | " + " ".join(f"*.{name} *.{name.upper()}" for name in names), *(["--multiple", "--separator=\n"] if several else [])]
+        elif shutil.which("kdialog"):
+            command = ["kdialog", "--getopenfilename", str(Path.home()), " ".join(f"*.{name} *.{name.upper()}" for name in names), *(["--multiple", "--separate-output"] if several else [])]
+        else:
+            raise RuntimeError(localized("Für die Videoauswahl bitte Zenity oder KDialog installieren.", "Please install Zenity or KDialog to select videos.", "Instala Zenity o KDialog para seleccionar vídeos.", "Veuillez installer Zenity ou KDialog pour sélectionner des vidéos."))
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        if result.returncode != 0 or not result.stdout.strip():
+            raise RuntimeError(cancelled)
+        chosen = result.stdout.splitlines()
+    files = [Path(line.strip()).resolve() for line in chosen if line.strip()]
+    videos = list(dict.fromkeys(path for path in files if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS))
+    if not videos:
+        raise RuntimeError(localized("Bitte Videos auswählen (.mp4, .mov, .m4v).", "Please select videos (.mp4, .mov, .m4v).", "Selecciona vídeos (.mp4, .mov, .m4v).", "Sélectionnez des vidéos (.mp4, .mov, .m4v)."))
+    return videos if several else videos[:1]
+
+
+def new_working_videos() -> dict:
+    """How many videos lie in the working folder that the project does not have yet."""
+    folder, project = STATE.selected_folder, STATE.project
+    if folder is None or not folder.is_dir():
+        return {"count": 0}
+    known = {str(frame.get("videoID")) for frame in (project or {}).get("frames") or []}
+    names = {str(frame.get("videoName") or "") for frame in (project or {}).get("frames") or []} - {""}
+    return {"count": sum(1 for video in discover_videos(folder) if video_key(video) not in known and not any(same_recording(name, video.name) for name in names))}
+
+
+def start_more_images(payload: dict) -> dict:
+    """More images from a video of the project. The video may have moved since: then say so, and
+    with locate=True let the user point at it."""
+    project, root = STATE.project, STATE.project_root
+    if project is None or root is None:
+        raise RuntimeError(localized("Zuerst ein Trainingsprojekt öffnen.", "Open a training project first.", "Primero abre un proyecto de entrenamiento.", "Ouvrez d’abord un projet d’entraînement."))
+    video_id = str(payload.get("videoID") or "")
+    if payload.get("locate"):
+        video = select_video_files(several=False)[0]
+        check_same_video(project, video_id, video, root)
+    else:
+        video = find_video_source(project, video_id, STATE.selected_folder)
+        if video is None:
+            return {"needsFile": True}
+    return {"job": JOBS.submit("more-images", more_images_job, {"videoID": video_id, "count": payload.get("count"), "video": str(video)})}
+
+
 def select_folder() -> Path:
-    selected = choose_video_folder()
+    return open_folder(choose_video_folder())
+
+
+def open_recent_project(payload: dict) -> dict:
+    """A project from the menu by its id, or the last one that is still there."""
+    folders = [folder for folder in recent_folders() if folder.is_dir()]
+    if not payload.get("last"):
+        folders = [folder for folder in folders if project_key(folder) == str(payload.get("id") or "")]
+        if not folders:
+            raise RuntimeError(localized("Dieses Projekt ist gerade nicht erreichbar. Ist die Festplatte angeschlossen?", "This project cannot be reached right now. Is the drive connected?", "No se puede acceder a este proyecto ahora. ¿Está conectado el disco?", "Ce projet est inaccessible pour le moment. Le disque est-il branché ?"))
+    if not folders:
+        return {"opened": False}
+    open_folder(folders[0])
+    remember_project(folders[0])
+    return {"opened": True, "status": status_snapshot()}
+
+
+def new_project(payload: dict) -> dict:
+    sport = str(payload.get("sport") or "")
+    if sport not in SPORT_CATEGORIES:
+        raise RuntimeError(localized("Unbekannte Sportart.", "Unknown sport.", "Deporte desconocido.", "Sport inconnu."))
+    folder = new_project_folder(choose_video_folder(project_place=True) if payload.get("otherPlace") else projects_home(), str(payload.get("name") or ""))
+    open_folder(folder)
+    start_empty_project(folder, STATE.project_root, sport)
+    remember_project(folder)
+    return {"opened": True, "status": status_snapshot()}
+
+
+def open_folder(selected: Path) -> Path:
     root = project_root_for(selected)
     project = load_project(root)
     STATE.update(
@@ -970,6 +1087,7 @@ def extract_project(sport: str, requested_frames_per_video: int = DEFAULT_FRAMES
                 "createdAt": (existing_project or {}).get("createdAt", now),
                 "updatedAt": now,
                 "framesPerVideo": count_per_video,
+                "videoSources": {**(existing_project or {}).get("videoSources", {}), **{video_key(info[0]): str(info[0]) for info in infos}},
                 "frames": frames,
             }
             atomic_json(root / "project.json", project)
@@ -1158,7 +1276,19 @@ def ml_labeling_select(payload: dict) -> dict:
     images), so ML labeling can be the very first step."""
     root = STATE.project_root
     project = STATE.project
-    if root is None or project is None:
+    pick = payload.get("pick") if payload.get("pick") in {"files", "folder", "working"} else None
+    if pick and root is not None and project is None and STATE.selected_folder is not None:
+        # Adding to a new project: the working folder is already chosen, the videos can be anywhere.
+        sport = str(payload.get("sport") or "")
+        start_empty_project(STATE.selected_folder, root, sport if sport in SPORT_CATEGORIES else "basketball")
+        project = STATE.project
+    files: list[Path] | None = None
+    if pick == "files" and project is not None:
+        files = select_video_files()
+        folder = files[0].parent
+    elif pick == "working" and STATE.selected_folder is not None:
+        folder = STATE.selected_folder
+    elif root is None or project is None:
         sport = str(payload.get("sport") or "basketball")
         folder = STATE.selected_folder if STATE.selected_folder and STATE.selected_folder.is_dir() else choose_video_folder(ml_labeling=True)
         root = project_root_for(folder)
@@ -1172,7 +1302,11 @@ def ml_labeling_select(payload: dict) -> dict:
         ))
     else:
         folder = choose_video_folder(ml_labeling=True)
-    videos = discover_videos(folder)[:ML_LABELING_MAX_VIDEOS]
+    videos = files if files is not None else discover_videos(folder)
+    if pick:  # what is already there comes last, so a full list never hides something new
+        known = {str(frame.get("videoID")) for frame in project.get("frames") or []}
+        videos = sorted(videos, key=lambda video: video_key(video) in known)
+    videos = videos[:ML_LABELING_MAX_VIDEOS]
     if not videos:
         raise RuntimeError(localized("In diesem Ordner liegt kein Video (.mp4, .mov, .m4v).", "There is no video (.mp4, .mov, .m4v) in this folder.", "No hay ningún vídeo (.mp4, .mov, .m4v) en esta carpeta.", "Ce dossier ne contient aucune vidéo (.mp4, .mov, .m4v)."))
     _ffmpeg, apple_extractor = ml_labeling_extractors(root)
@@ -2137,6 +2271,8 @@ def ml_action(action: str, payload: dict) -> None:
                     args += ["--class-choice", json.dumps(payload["classChoice"], ensure_ascii=False)]
                 if payload.get("candidates"):
                     args.append("--candidates")
+                if payload.get("includeUnlabelled"):
+                    args.append("--include-unlabelled")
             elif action == "hub-install":
                 executable = venv_python if venv_python.is_file() else system_python()
                 if str(payload.get("size", "")).startswith("yolo-"):
@@ -2246,8 +2382,8 @@ def ml_action(action: str, payload: dict) -> None:
             else:
                 raise RuntimeError(localized("Unbekannter ML-Vorgang.", "Unknown ML operation.", "Operación de ML desconocida.", "Opération ML inconnue."))
             if action == "import-labels":
-                summary = run_json([str(executable), str(worker), *args])
-                message = label_import_message(summary, bool(payload.get("candidates")))
+                summary = run_json([str(executable), str(worker), *args], on_progress=lambda done, total: STATE.update(progress=min(done / max(total, 1), 0.99)))
+                message = working_folder_images_message(summary) if summary.get("unlabelled") else label_import_message(summary, bool(payload.get("candidates")))
                 STATE.append_log(message)
                 STATE.update(project=load_project(root), folder_empty=False, operation="ready", busy=False, progress=1.0, message=message)
                 return
@@ -3010,7 +3146,16 @@ class Handler(BaseHTTPRequestHandler):
                 if JOBS.has_pending():
                     raise RuntimeError(localized("Bitte warten, bis die laufenden Vorgänge beendet sind.", "Please wait until the running operations have finished.", "Espera a que terminen las operaciones en curso.", "Veuillez attendre la fin des opérations en cours."))
                 folder = select_folder()
+                remember_project(folder)
                 self.json_response({"ok": True, "folder": str(folder), "status": status_snapshot()})
+            elif self.path == "/api/projects":
+                if STATE.selected_folder is not None and STATE.project is not None and STATE.selected_folder not in recent_folders():
+                    remember_project(STATE.selected_folder)  # opened another way, for example before this list existed
+                self.json_response({"ok": True, "projects": recent_projects(STATE.selected_folder), "home": str(projects_home())})
+            elif self.path in {"/api/open-project", "/api/new-project"}:
+                if JOBS.has_pending():
+                    raise RuntimeError(localized("Bitte warten, bis die laufenden Vorgänge beendet sind.", "Please wait until the running operations have finished.", "Espera a que terminen las operaciones en curso.", "Veuillez attendre la fin des opérations en cours."))
+                self.json_response({"ok": True, **(open_recent_project(payload) if self.path == "/api/open-project" else new_project(payload))})
             elif self.path == "/api/cancel":
                 job = JOBS.cancel(payload.get("jobId") or None)
                 self.json_response({"ok": True, "job": job})
@@ -3060,6 +3205,10 @@ class Handler(BaseHTTPRequestHandler):
                 if JOBS.has_pending():
                     raise RuntimeError(localized("Bitte warten, bis die laufenden Vorgänge beendet sind.", "Please wait until the running operations have finished.", "Espera a que terminen las operaciones en curso.", "Veuillez attendre la fin des opérations en cours."))
                 self.json_response({"ok": True, **ml_labeling_select(payload)})
+            elif self.path == "/api/working-videos":
+                self.json_response({"ok": True, **new_working_videos()})
+            elif self.path == "/api/more-images":
+                self.json_response({"ok": True, **start_more_images(payload)})
             elif self.path == "/api/add-videos/start":
                 job = JOBS.submit("add-videos", add_videos_job, payload)
                 self.json_response({"ok": True, "job": job})

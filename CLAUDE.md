@@ -48,6 +48,9 @@
 - Class names are ours and fixed per sport. Foreign names are only dealt with at import: `/api/import-classes` opens the picker and
   reads them (`import-classes` in `ml_worker.py`, `onnx_info.py` for ONNX without extra packages), `ImportClassesDialog` asks, the
   import itself takes the remembered path (`chosen`). `-` in an ONNX package's `classNames` is a class left out.
+- The working folder is the project (header: `ProjectMenu`; list in `projects.json` in the app data folder, `project_store.py`). Videos
+  can be anywhere and are never copied, changed or deleted: `videoSources` in project.json remembers where they were, `more-images`
+  asks for the file when it has moved. The new interface has no "prepare/refresh"; the old one still has.
 - "Add videos" (`AddVideosDialog`, job `add-videos`) only takes images; labeling them is the next step.
 - Refreshing the working folder (`extract_project`) must keep every image somebody worked on and every other key of project.json.
   Boxes belong to a moment of the video, never to the n-th image.

@@ -18,10 +18,10 @@ try {
   const errors = []; page.on('pageerror', (error) => errors.push(String(error)));
   await page.addInitScript(() => { localStorage.setItem('reco-language-v1', 'en'); localStorage.setItem('reco-walkthrough-complete-v2', 'yes'); localStorage.setItem('reco-whats-new-seen-v1', '9.9.9'); });
   const box = (id, category, confidence) => ({ id, category, x: 100, y: 100, width: 40, height: 90, source: 'auto', confidence });
-  const frame = (id, annotations) => ({ id, relativePath: `${id}.svg`, videoName: 'a.mp4', timestamp: 0, width: 800, height: 400, annotations });
+  const frame = (id, annotations) => ({ id, relativePath: `${id}.svg`, videoID: 'vid', videoName: 'a.mp4', timestamp: 0, width: 800, height: 400, annotations });
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
-  let started = null; let imported = null; let added = null;
+  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const more = [];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -30,6 +30,11 @@ try {
     if (path === '/api/annotations') { const data = route.request().postDataJSON(); state.frames.find((item) => item.id === data.frameId).annotations = data.annotations; return route.fulfill({ json: { status: state } }); }
     if (path === '/api/ml-labeling/info') return route.fulfill({ json: { folder: '', videos: [], categories: ['ball', 'player', 'referee', 'hoop'], prompts: { ball: ['basketball'] }, images: { all: 2, unlabelled: 0, candidates: 0 }, trainedClasses: ['ball'], tier: 'strong', mlReady: true, licenseAccepted: true, vlmModels: ['qwen'], maxImages: 100 } });
     if (path === '/api/ml-labeling/start') { started = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
+    if (path === '/api/projects') return route.fulfill({ json: { home: '/home/Reco Trainer', projects: [{ id: 'now', name: 'Test', place: '/', current: true, missing: false, sport: 'basketball', images: 2 }, { id: 'away', name: 'Away', place: '/', current: false, missing: true, sport: null, images: 0 }, { id: 'hall', name: 'Hall', place: '/', current: false, missing: false, sport: 'handball', images: 7 }] } });
+    if (path === '/api/open-project' || path === '/api/new-project') { opened.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
+    if (path === '/api/working-videos') return route.fulfill({ json: { count: 2 } });
+    if (path === '/api/more-images') { more.push(route.request().postDataJSON()); return route.fulfill({ json: { needsFile: more.length === 1 } }); }
+    if (path === '/api/ml-labeling/select') picked = route.request().postDataJSON().pick;
     if (path === '/api/ml-labeling/select') return route.fulfill({ json: { folder: '/new', videos: [{ index: 0, name: 'old.mp4', duration: 60, width: 800, height: 400, known: true }, { index: 1, name: 'b.mp4', duration: 75, width: 800, height: 400 }, { index: 2, name: 'c.mp4', duration: 75, width: 800, height: 400 }] } });
     if (path === '/api/add-videos/start') { added = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
     if (path === '/api/import-classes') return route.fulfill({ json: { kind: 'onnx', fileName: 'hoops.onnx', inputSize: 1280, license: '', categories: ['ball', 'player', 'referee', 'hoop'], classes: [{ name: 'Basketball', suggested: 'ball' }, { name: 'Fan', suggested: null }, { name: 'shooter', suggested: null }] } });
@@ -68,12 +73,20 @@ try {
   assert.equal(state.frames[0].annotations.length, 1);
 
   // Adding videos only takes images: no search terms, no area, and no video twice.
-  await page.locator('.steps-add').click();
+  await page.getByText('There are 2 new videos in the working folder.').waitFor();
+  await page.locator('.steps-add').getByRole('button', { name: 'Videos', exact: true }).click();
   assert.equal(await page.locator('.add-videos li.known input').isDisabled(), true);
   await page.getByLabel(/c\.mp4/).uncheck(); await page.locator('.add-videos-count input').fill('40');
   await page.locator('.add-videos button[type=submit]').click();
   for (let i = 0; i < 20 && !added; i += 1) await page.waitForTimeout(100);
-  assert.deepEqual([added?.videos, added?.framesPerVideo], [[1], 40]);
+  assert.deepEqual([added?.videos, added?.framesPerVideo], [[1], 40]); assert.equal(picked, 'files');
+
+  // More images from one video; when the file has moved, the user points at it.
+  await page.getByRole('button', { name: 'More images' }).click();
+  await page.locator('.add-videos-count input').fill('12');
+  await page.getByRole('button', { name: 'Get images' }).click(); await page.getByRole('button', { name: 'Find video' }).click();
+  await page.locator('.add-videos').waitFor({ state: 'detached' });
+  assert.deepEqual(more.map((item) => [item.videoID, item.count, item.locate]), [['vid', 12, false], ['vid', 12, true]]);
 
   // A foreign model: its names are matched with ours while importing, the rest is left out.
   await step(3); await page.getByRole('button', { name: 'My models' }).click();
@@ -82,6 +95,15 @@ try {
   await page.locator('.import-classes button[type=submit]').click();
   for (let i = 0; i < 20 && !imported; i += 1) await page.waitForTimeout(100);
   assert.deepEqual([imported?.classNames, imported?.inputSize, imported?.name, imported?.chosen], ['ball,-,player', 1280, 'hoops', true]);
+
+  // Projects: switch from the header, and create one.
+  await page.locator('.project-name').click();
+  assert.equal(await page.getByRole('button', { name: /Away/ }).isDisabled(), true);
+  await page.getByRole('button', { name: /Hall/ }).click();
+  await page.locator('.project-name').click(); await page.getByRole('button', { name: 'New project' }).click();
+  await page.getByLabel('Name').fill('Cup'); await page.getByLabel(/^Sport/).selectOption('handball');
+  await page.getByRole('button', { name: 'Create', exact: true }).click(); await page.locator('.new-project').waitFor({ state: 'detached' });
+  assert.deepEqual(opened.map(([path, data]) => [path, data.id ?? data.name, data.sport]), [['/api/open-project', 'hall', undefined], ['/api/new-project', 'Cup', 'handball']]);
 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Back to the previous interface' }).click();
