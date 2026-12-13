@@ -1,0 +1,71 @@
+// Four-step interface. Run after npm run build: PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node tests/steps-ui.mjs ui
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { resolve, extname } from 'node:path';
+import assert from 'node:assert/strict';
+const root = resolve(process.argv[2] || 'ui');
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const server = createServer(async (req, res) => {
+  try { const path = resolve(root, '.' + (req.url === '/' ? '/index.html' : req.url.split('?')[0])); assert(path.startsWith(root + '/')); const body = await readFile(path); res.setHeader('Content-Type', types[extname(path)] || 'text/plain'); res.end(body); }
+  catch { res.statusCode = 404; res.end(); }
+});
+await new Promise((done) => server.listen(0, '127.0.0.1', done));
+const browser = await chromium.launch({ ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}), headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  page.setDefaultTimeout(8000);
+  const errors = []; page.on('pageerror', (error) => errors.push(String(error)));
+  await page.addInitScript(() => { localStorage.setItem('reco-language-v1', 'en'); localStorage.setItem('reco-walkthrough-complete-v2', 'yes'); localStorage.setItem('reco-whats-new-seen-v1', '9.9.9'); });
+  const box = (id, category, confidence) => ({ id, category, x: 100, y: 100, width: 40, height: 90, source: 'auto', confidence });
+  const frame = (id, annotations) => ({ id, relativePath: `${id}.svg`, videoName: 'a.mp4', timestamp: 0, width: 800, height: 400, annotations });
+  const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
+    frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
+  let started = null;
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
+    if (path === '/api/events') return route.fulfill({ contentType: 'text/event-stream', body: '' });
+    if (path === '/api/status') return route.fulfill({ json: state });
+    if (path === '/api/annotations') { const data = route.request().postDataJSON(); state.frames.find((item) => item.id === data.frameId).annotations = data.annotations; return route.fulfill({ json: { status: state } }); }
+    if (path === '/api/ml-labeling/info') return route.fulfill({ json: { folder: '', videos: [], categories: ['ball', 'player', 'referee', 'hoop'], prompts: { ball: ['basketball'] }, images: { all: 2, unlabelled: 0, candidates: 0 }, trainedClasses: ['ball'], tier: 'strong', mlReady: true, licenseAccepted: true, vlmModels: ['qwen'], maxImages: 100 } });
+    if (path === '/api/ml-labeling/start') { started = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
+    return route.fulfill({ json: {} });
+  });
+  await page.route('https://api.github.com/**', (route) => route.fulfill({ json: {} }));
+  await page.goto(`http://127.0.0.1:${server.address().port}/`, { waitUntil: 'domcontentloaded' });
+  await page.locator('.interface-switch').click();
+  const step = (index) => page.locator('.steps-nav button').nth(index).click();
+  await page.locator('.steps-video em.missing').waitFor();
+
+  await step(1);
+  await page.getByRole('button', { name: 'Start labeling', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue without a field' }).click();
+  for (let i = 0; i < 20 && !started; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual(started?.methods, ['sam3', 'model']); assert.deepEqual(started.categories, ['ball', 'player', 'referee', 'hoop']); assert.equal(started.vlmCheck, true);
+
+  await step(2);
+  const left = (count) => page.getByText(count === 1 ? '1 uncertain box left' : `${count} uncertain boxes left`).waitFor();
+  await left(2); await page.getByRole('heading', { name: /Ball/ }).waitFor();  // the least certain box comes first
+  await page.keyboard.press('Enter'); await left(1);
+  assert.equal(state.frames[1].annotations[0].source, 'manual');
+  await page.keyboard.press('3');
+  await page.getByRole('heading', { name: 'Nothing uncertain left' }).waitFor();
+  assert.deepEqual([state.frames[0].annotations[1].category, state.frames[0].annotations[1].confidence], ['referee', null]);
+  assert.equal(state.frames[0].annotations[0].source, 'auto', 'a clear box is not touched by an answer');
+  await page.keyboard.press('Control+z'); await left(1); assert.equal(state.frames[0].annotations[1].category, 'player');
+  await page.keyboard.press('0');
+  await page.getByRole('button', { name: 'Confirm 1 clear box' }).click();
+  for (let i = 0; i < 20 && state.frames[0].annotations[0].source === 'auto'; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual(state.frames[0].annotations.map((item) => [item.id, item.source]), [['sure', 'manual']]);
+
+  // Shortcuts of the picture editor must not change boxes outside "All images".
+  await step(0); await page.keyboard.press('Delete'); await page.keyboard.press('2'); await page.waitForTimeout(200);
+  assert.equal(state.frames[0].annotations.length, 1);
+
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Back to the previous interface' }).click();
+  await page.locator('.preview-header').waitFor();
+  assert.deepEqual(errors, []);
+  console.log('steps-ui ok');
+} finally { await browser.close(); server.close(); }

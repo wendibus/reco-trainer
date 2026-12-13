@@ -46,7 +46,7 @@ class TrainedClassesTests(unittest.TestCase):
 
 class InterfaceContractTests(unittest.TestCase):
     def test_pre_labelling_asks_about_the_field_first(self):
-        page = (ROOT / "app" / "page.tsx").read_text(encoding="utf-8")
+        page = "".join((ROOT / "app" / name).read_text(encoding="utf-8") for name in ("useTrainer.ts", "ClassicView.tsx"))
         for start in ("startActiveLearning()", "startIndependentValidation()", "openMlLabeling()"):
             self.assertIn(start, page)
         self.assertEqual(page.count("withFieldOffer(() =>"), 3)  # labeling, extend dataset, independent test
@@ -56,7 +56,7 @@ class InterfaceContractTests(unittest.TestCase):
             self.assertIn(key, dialog)
 
     def test_extend_dataset_stands_out_once_a_model_exists(self):
-        page = (ROOT / "app" / "page.tsx").read_text(encoding="utf-8")
+        page = "".join((ROOT / "app" / name).read_text(encoding="utf-8") for name in ("useTrainer.ts", "ClassicView.tsx"))
         self.assertIn("trainedModel && !candidates.length ? 'primary-button'", page)
         self.assertEqual(page.count("nextStep:"), 4)
 

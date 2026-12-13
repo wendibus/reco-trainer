@@ -121,7 +121,7 @@ class DialogContractTests(unittest.TestCase):
         dialog = (ROOT / "app" / "TrainDialog.tsx").read_text(encoding="utf-8")
         self.assertIn("newTestPercent", dialog)
         self.assertIn("labelRest", dialog)
-        page = (ROOT / "app" / "page.tsx").read_text(encoding="utf-8")
+        page = (ROOT / "app" / "useTrainer.ts").read_text(encoding="utf-8")
         self.assertIn("setSplitFilter('none')", page)
         player = (ROOT / "app" / "BallTrackingPlayer.tsx").read_text(encoding="utf-8")
         self.assertIn("run('a', false, true)", player)

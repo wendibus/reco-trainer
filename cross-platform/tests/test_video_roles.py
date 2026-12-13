@@ -87,7 +87,7 @@ class WorkerRoleTests(unittest.TestCase):
         source = (ROOT / "ml_worker.py").read_text(encoding="utf-8")
         self.assertEqual(source.count('.get("videoRoles")'), 5)
         self.assertIn('"/api/video-role"', (ROOT / "local_worker.py").read_text(encoding="utf-8"))
-        self.assertIn("VideoRoles", (ROOT / "app" / "page.tsx").read_text(encoding="utf-8"))
+        self.assertIn("VideoRoles", (ROOT / "app" / "FrameList.tsx").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

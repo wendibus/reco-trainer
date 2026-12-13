@@ -211,7 +211,7 @@ class BatchStepProcessTests(unittest.TestCase):
 
 class StaticContractTests(unittest.TestCase):
     def test_a_training_dialog_opens_instead_of_training_right_away(self):
-        page = (ROOT / "app" / "page.tsx").read_text(encoding="utf-8")
+        page = "".join((ROOT / "app" / name).read_text(encoding="utf-8") for name in ("useTrainer.ts", "ClassicView.tsx"))
         self.assertIn("setTrainDialogOpen(true)", page)
         self.assertNotIn("onClick={() => void runML('/api/train'", page)
 

@@ -669,3 +669,5 @@ button:disabled[data-hint] { pointer-events:none; }
 .field-workspace .secondary-button.active { border-color:var(--blue); color:var(--blue); }
 .field-workspace .field-editor-remove { color:var(--sys-red); }
 .field-workspace .field-editor-remove.armed { background:var(--sys-red); border-color:var(--sys-red); color:#fff; }
+/* The switch to the new interface makes the header of the classic one wider. */
+@media (max-width:1600px) { .header-actions { flex-wrap:wrap; justify-content:flex-end; gap:4px 10px; } }

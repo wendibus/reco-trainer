@@ -37,6 +37,16 @@
 - "Extend dataset" and the independent test (`expand_dataset`) call the same job with scope `candidates`.
 - Referee clothing (`referees_by_clothing`) is only a hint for models that never learned referees; it overrules nobody.
 
+## Two interfaces (transition)
+- `App.tsx` shows `ClassicView` (default) or `StepsView` (four steps: `StepVideos`, `StepLabel`, `StepCheck`, `StepTrain`);
+  the choice is stored in the browser (`reco-interface-v1`). Both get the same `useTrainer()`: state and actions, no markup.
+- Shared building blocks: `FrameStage`, `EditorToolbar`, `EditorControls`, `FrameList`, `ReviewBars`, `ModelLibrary`, `ToolView`,
+  `AppDialogs`, `FieldGeometryEditor`. A change there has to be checked in both interfaces.
+- Words of the new interface are in `stepText.ts` (four languages). German addresses the user with "du".
+- The picture editor's shortcuts are global; `setEditorKeys(false)` keeps them off where no picture is edited.
+- Browser tests after a build (need Playwright, not part of the Python run): `tests/editor-ui.mjs`, `tests/steps-ui.mjs`.
+- Still open: class mapping when importing a model or dataset, a simple "Add videos" without the old labeling dialog.
+
 ## Refactoring plan (clean up the two big files)
 1. Step 0 (done): `worker_base.py` holds what works without `STATE` (files, cancel, child processes, Python
    environments). It must never import `local_worker`.
