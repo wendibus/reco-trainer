@@ -64,6 +64,25 @@ try {
   const step = (index) => page.locator('.steps-nav button').nth(index).click();
   await page.locator('.steps-video em.missing').waitFor();
 
+  // Looks: chosen in the settings, kept after a reload, never in the old interface.
+  const look = () => page.evaluate(() => document.documentElement.dataset.look);
+  assert.equal(await look(), 'modern');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const headers = new Set();
+  for (const name of ['Modern', 'Peaches', 'Doors', 'Pinguin']) {
+    await page.getByRole('button', { name, exact: true }).click();
+    assert.equal(await look(), name.toLowerCase());
+    headers.add(await page.locator('.steps-header').evaluate((node) => { const tab = getComputedStyle(node.querySelector('.steps-nav button')); return `${getComputedStyle(node).backgroundColor} ${tab.borderRadius}`; }));
+  }
+  assert.equal(headers.size, 4, 'every look differs');
+  await page.reload(); await page.locator('.steps-nav').waitFor(); assert.equal(await look(), 'pinguin');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to the previous interface' }).click();
+  await page.locator('.interface-switch').waitFor(); assert.equal(await look(), undefined);
+  await page.locator('.interface-switch').click();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Modern', exact: true }).click(); await page.keyboard.press('Escape');
+
   await step(1);
   await page.getByRole('button', { name: 'Start labeling', exact: true }).click();
   await page.getByRole('button', { name: 'Continue without a field' }).click();

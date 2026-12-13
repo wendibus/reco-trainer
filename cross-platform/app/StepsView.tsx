@@ -15,6 +15,7 @@ import RecoView, { recoViewTitle } from './RecoView';
 import { gpuText } from './GpuDialogs';
 import type { Language, Sport, Trainer } from './useTrainer';
 import './steps.css';
+import LookPicker, { useLook } from './LookPicker';
 
 export type StepProps = { trainer: Trainer; go: (step: number) => void; onNewProject?: () => void; };
 
@@ -31,6 +32,7 @@ export default function StepsView({ trainer, onClassic }: { trainer: Trainer; on
   const [step, setStep] = useState(0);
   const [menu, setMenu] = useState<'tools' | 'settings' | null>(null);
   const [newProject, setNewProject] = useState(false);
+  const [look, setLook] = useLook();
   const askedForLast = useRef(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const labelled = frames.length > 0 && frames.every((frame) => frame.annotations.length || frame.emptyConfirmed);
@@ -86,6 +88,8 @@ export default function StepsView({ trainer, onClassic }: { trainer: Trainer; on
           {worker?.log && <div className="steps-menu-row"><LogCopyButton language={language} api={api} /></div>}
         </div>}
         {menu === 'settings' && <div className="steps-menu">
+          <LookPicker language={language} look={look} onChoose={setLook} />
+          <hr />
           <label className="steps-menu-row">{s.language}<select value={language} onChange={(event) => { chooseLanguage(event.target.value as Language); setOnboardingChoiceOpen(false); }}>{LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
           <label className="steps-menu-row">{t.sport}<select value={sport} disabled={isWorking} onChange={(event) => { const next = event.target.value as Sport; setSport(next); setCategory(next === 'hockey' ? 'puck' : 'ball'); }}>{sportOptions(t).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
           <label className="steps-menu-row">{s.hints}<select value={hintsEnabled ? 'on' : 'off'} onChange={toggleHints}><option value="on">{s.on}</option><option value="off">{s.off}</option></select></label>

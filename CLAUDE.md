@@ -42,6 +42,8 @@
   the choice is stored in the browser (`reco-interface-v1`). Both get the same `useTrainer()`: state and actions, no markup.
 - Shared building blocks: `FrameStage`, `EditorToolbar`, `EditorControls`, `FrameList`, `ReviewBars`, `ModelLibrary`, `ToolView`,
   `AppDialogs`, `FieldGeometryEditor`. A change there has to be checked in both interfaces.
+- Looks of the new interface (`LookPicker.tsx`, `looks.css`): Modern (default, = `steps.css`), Peaches, Doors, Pinguin. `data-look` is on `<html>` only while
+  `StepsView` is open. In `steps.css` use the values (`--note`, `--done`, `--on-accent`, `--title-font`, `--radius-*`) instead of fixed colours; colours drawn on pictures stay fixed.
 - Words of the new interface are in `stepText.ts` (four languages). German addresses the user with "du".
 - `RecoView` (ball tracking) shows what the Reco app will do, and must never be better than Reco. It only takes the two camera videos
   and Reco's calibration file: `reco_view.py` (ML venv: lens, shared view, field outline, ball rules, search with the exported file),

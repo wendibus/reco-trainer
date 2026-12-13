@@ -1,0 +1,127 @@
+/* Looks of the four-step interface. "modern" is steps.css as it is; the others change values first and a few shapes after.
+   data-look sits on <html> only while that interface is open, so the old one never changes. Colours on pictures stay the same everywhere. */
+
+/* ---------- picker in the settings menu ---------- */
+.look-picker { display:grid; gap:8px; padding:6px 10px; }
+.look-picker > div { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+.look-picker button { display:grid; justify-items:start; gap:6px; padding:7px; border:2px solid transparent; border-radius:var(--radius-control); background:var(--fill-2); color:var(--label); font-size:13px; }
+.look-picker button:hover { background:var(--fill); }
+.look-picker button[aria-pressed="true"] { border-color:var(--accent); font-weight:600; }
+.look-sample { position:relative; display:block; width:100%; height:46px; overflow:hidden; border-radius:5px; background:#f5f5f7; box-shadow:0 0 0 1px rgba(0,0,0,.12); }
+.look-sample > i { position:absolute; display:block; }
+.look-sample > i:nth-child(1) { inset:0 0 auto; height:13px; background:#fff; }
+.look-sample > i:nth-child(2) { left:8px; top:21px; width:34px; height:17px; background:#fff; box-shadow:0 0 0 1px rgba(0,0,0,.1); }
+.look-sample > i:nth-child(3) { right:8px; bottom:8px; width:30px; height:11px; }
+.look-sample.modern > i:nth-child(2) { border-radius:50%; width:17px; background:#d9301c; box-shadow:21px 0 0 -1px #f4b90a; }
+.look-sample.modern > i:nth-child(3) { border-radius:2px; background:#1d4fc4; }
+.look-sample.peaches > i:nth-child(1) { inset:4px 26% auto; height:9px; border-radius:9px; box-shadow:0 1px 3px rgba(0,0,0,.2); }
+.look-sample.peaches > i:nth-child(2) { border-radius:6px; }
+.look-sample.peaches > i:nth-child(3) { border-radius:9px; background:#0071e3; }
+.look-sample.doors { border-radius:3px; background:#eaf0f7; }
+.look-sample.doors > i:nth-child(1) { inset:10px auto auto 8px; width:16px; height:2px; background:#0067c0; }
+.look-sample.doors > i:nth-child(3) { border-radius:2px; background:#0067c0; }
+.look-sample.pinguin { background:#fafafa; }
+.look-sample.pinguin > i:nth-child(1) { background:#303030; }
+.look-sample.pinguin > i:nth-child(2) { border-radius:4px; }
+.look-sample.pinguin > i:nth-child(3) { border-radius:4px; background:#c4401a; }
+
+/* ---------- Peaches: round, light, floating controls ---------- */
+:root[data-look="peaches"] {
+  --title-font:-apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
+  --window:#f2f2f7; --radius-card:20px; --radius-sheet:26px; --radius-control:10px;
+  --note:#ffe9cc; --note-ink:#3d2600; --note-button:#ffffff; --note-button-ink:#1d1d1f; --done:#248a3d;
+  --card-shadow:0 1px 2px rgba(0,0,0,.04), 0 8px 24px rgba(0,0,0,.05);
+}
+:root[data-look="peaches"] .app-window { --accent:#0071e3; }
+[data-look="peaches"] .steps-page :is(h1, h2, h3) { font-weight:700; letter-spacing:-.018em; }
+[data-look="peaches"] .steps-header { border-bottom:0; background:transparent; padding:12px 18px 8px; }
+[data-look="peaches"] .steps-nav { padding:4px; border-radius:99px; background:var(--content); box-shadow:0 0 0 .5px var(--sep), 0 4px 16px rgba(0,0,0,.08); }
+[data-look="peaches"] .steps-nav button { min-height:34px; padding:0 15px; border-radius:99px; color:var(--label); }
+[data-look="peaches"] .steps-nav button[aria-current] { background:var(--fill); }
+[data-look="peaches"] .steps-nav b { width:auto; height:auto; background:none; color:var(--label-2); }
+[data-look="peaches"] .steps-nav .finished b { background:none; color:var(--sys-green); }
+[data-look="peaches"] :is(.steps-menus > button, .project-name) { border-radius:99px; background:var(--content); box-shadow:0 0 0 .5px var(--sep), 0 2px 8px rgba(0,0,0,.06); }
+[data-look="peaches"] .steps-menus { gap:8px; }
+[data-look="peaches"] .steps-menu { border-radius:16px; }
+[data-look="peaches"] :is(.primary-button, .secondary-button, .steps-tip button, .steps-offer button) { border-radius:99px; }
+[data-look="peaches"] .primary-button { box-shadow:none; }
+[data-look="peaches"] .steps-modes { border-radius:16px; }
+[data-look="peaches"] .steps-modes button { border-radius:13px; }
+[data-look="peaches"] .segmented { border-radius:99px; }
+[data-look="peaches"] .segmented button { border-radius:99px; }
+[data-look="peaches"] :is(.steps-bar, .hard-bar) { border-top:0; }
+[data-look="peaches"] :is(.steps-results i, .steps-results b, .compare-score i, .compare-score b) { border-radius:99px; }
+[data-look="peaches"] .compare-rank { border-radius:50%; }
+
+/* ---------- Doors: flat, crisp, tabs with a bar under the open one ---------- */
+:root[data-look="doors"] {
+  --title-font:"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --window:#eef2f8; --content:#fbfcfe; --raised:#f9f9f9; --label:#1a1a1a; --label-2:#5d5d5d;
+  --control:#ffffff; --control-border:rgba(0,0,0,.14); --control-shadow:0 1px 0 rgba(0,0,0,.14);
+  --radius-card:8px; --radius-sheet:8px; --radius-control:4px;
+  --note:#fff4ce; --note-ink:#2b2200; --note-button:#ffffff; --note-button-ink:#1a1a1a; --done:#0067c0;
+  --card-shadow:0 0 0 1px rgba(0,0,0,.07);
+  --sheet-shadow:0 0 0 1px rgba(0,0,0,.1), 0 16px 36px rgba(0,0,0,.2);
+}
+:root[data-look="doors"] .app-window { --accent:#0067c0; }
+:root[data-look="doors"] body { font-family:"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+[data-look="doors"] .steps-page :is(h1, h2, h3) { font-weight:600; letter-spacing:0; }
+[data-look="doors"] .steps-brand h1 { font-size:14px; }
+[data-look="doors"] .steps-header { grid-template-columns:auto 1fr auto; gap:20px; padding:0 12px; min-height:50px; background:transparent; }
+[data-look="doors"] .steps-nav { align-self:stretch; }
+[data-look="doors"] .steps-nav button { position:relative; min-height:50px; border-radius:0; }
+[data-look="doors"] .steps-nav button[aria-current]::after { content:''; position:absolute; left:13px; right:13px; bottom:0; height:3px; border-radius:2px; background:var(--accent); }
+[data-look="doors"] .steps-nav b { width:20px; height:20px; border-radius:4px; font-size:12px; }
+[data-look="doors"] .steps-nav [aria-current] b { background:var(--accent); color:var(--on-accent); }
+[data-look="doors"] .steps-nav .finished b { background:var(--fill); color:var(--accent); }
+[data-look="doors"] .steps-nav .finished[aria-current] b { background:var(--accent); color:var(--on-accent); }
+[data-look="doors"] :is(.steps-menus > button, .project-name, .steps-modes, .steps-modes button, .steps-tip button, .steps-offer button, .segmented, .segmented button, .tool-group, .tool-group button) { border-radius:4px; }
+[data-look="doors"] :is(.steps-tip, .steps-offer) { box-shadow:0 0 0 1px rgba(0,0,0,.07); }
+[data-look="doors"] :is(.steps-tip button, .steps-offer button:not(.plain)) { box-shadow:0 0 0 1px var(--control-border); }
+[data-look="doors"] .primary-button { border-radius:4px; box-shadow:inset 0 -1px 0 rgba(0,0,0,.3); font-weight:400; }
+[data-look="doors"] .steps-add { border-width:1px; }
+
+/* ---------- Pinguin: dark header bar, filled buttons without a border ---------- */
+:root[data-look="pinguin"] {
+  --title-font:"Ubuntu Sans", Ubuntu, "Adwaita Sans", Cantarell, "Noto Sans", system-ui, sans-serif;
+  --window:#fafafa; --label:#2b2b2b; --label-2:#62605f; --fill:rgba(60,50,45,.11); --fill-2:rgba(60,50,45,.07);
+  --control:#e9e7e6; --control-border:transparent; --control-shadow:none;
+  --radius-card:12px; --radius-sheet:15px; --radius-control:8px;
+  --note:#f6dfd6; --note-ink:#42180a; --note-button:#42180a; --note-button-ink:#fff; --done:#c4401a;
+  --card-shadow:0 0 0 1px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06);
+}
+:root[data-look="pinguin"] .app-window { --accent:#c4401a; }
+:root[data-look="pinguin"] body { font-family:"Ubuntu Sans", Ubuntu, "Adwaita Sans", Cantarell, "Noto Sans", system-ui, sans-serif; }
+[data-look="pinguin"] .steps-page :is(h1, h2, h3) { font-weight:700; }
+[data-look="pinguin"] .steps-brand h1 { color:#fff; font-size:15px; }
+[data-look="pinguin"] .steps-header { border-bottom-color:#1c1c1c; background:#303030; padding:6px 12px; }
+[data-look="pinguin"] :is(.steps-nav button, .steps-menus > button, .project-name) { color:#f2f2f2; border-radius:8px; }
+[data-look="pinguin"] .project-name { background:rgba(255,255,255,.1); }
+[data-look="pinguin"] :is(.steps-nav button, .steps-menus > button, .project-name):hover,
+[data-look="pinguin"] .steps-menus > button[aria-expanded="true"] { background:rgba(255,255,255,.14); }
+[data-look="pinguin"] .steps-nav button[aria-current] { background:rgba(255,255,255,.2); color:#fff; }
+[data-look="pinguin"] .steps-nav b { background:rgba(255,255,255,.16); }
+[data-look="pinguin"] .steps-nav .finished b { background:var(--done); color:var(--on-accent); }
+[data-look="pinguin"] .steps-nav [aria-current]:not(.finished) b { background:#fff; color:#303030; }
+[data-look="pinguin"] .primary-button { box-shadow:none; font-weight:700; }
+[data-look="pinguin"] .secondary-button { font-weight:600; }
+[data-look="pinguin"] :is(.segmented button.active, .tool-group button.active, .steps-modes button[aria-pressed="true"]) { background:var(--content); }
+[data-look="pinguin"] .steps-add { border-style:solid; border-width:1px; background:var(--fill-2); }
+
+/* ---------- dark appearance ---------- */
+[data-look] :is(.primary-button:not(.danger), .update-banner-download, .walkthrough-number, .language-choices button b) { color:var(--on-accent); }
+@media (prefers-color-scheme: dark) {
+  :root[data-look="peaches"]:not([data-theme="light"]) { --window:#161618; --content:#242426; --note:#4a3413; --note-ink:#ffe3b8; --note-button:#ffe3b8; --note-button-ink:#2a1b00; --done:#30d158; --card-shadow:0 0 0 .5px rgba(255,255,255,.08); }
+  :root[data-look="peaches"]:not([data-theme="light"]) .app-window { --accent:#0a84ff; }
+  :root[data-look="doors"]:not([data-theme="light"]) { --window:#1c2026; --content:#272b32; --raised:#2c2c2c; --label:#ffffff; --label-2:#c5c5c5; --control:#363b43; --control-border:rgba(255,255,255,.1); --control-shadow:none; --note:#433519; --note-ink:#fff1c9; --note-button:#fff1c9; --note-button-ink:#2b2200; --done:#4cc2ff; --on-accent:#00243a; --card-shadow:0 0 0 1px rgba(255,255,255,.07); --sheet-shadow:0 0 0 1px rgba(255,255,255,.12), 0 16px 36px rgba(0,0,0,.5); }
+  :root[data-look="doors"]:not([data-theme="light"]) .app-window { --accent:#4cc2ff; }
+  :root[data-look="pinguin"]:not([data-theme="light"]) { --window:#242424; --content:#303030; --raised:#383838; --label:#ffffff; --label-2:#c0bfbc; --fill:rgba(255,255,255,.12); --fill-2:rgba(255,255,255,.07); --control:#484848; --note:#51291b; --note-ink:#ffd9ca; --note-button:#ffd9ca; --note-button-ink:#42180a; --done:#ff9670; --on-accent:#2d0f04; --card-shadow:0 0 0 1px rgba(0,0,0,.25); }
+  :root[data-look="pinguin"]:not([data-theme="light"]) .app-window { --accent:#ff9670; }
+  :root[data-look]:not([data-theme="light"]) .steps-page :is(.segmented button.active, .tool-group button.active, .steps-modes button[aria-pressed="true"]) { background:#636368; }
+  :root[data-look]:not([data-theme="light"]) .steps-modes button[aria-pressed="true"] small { color:#e2e2e6; }
+}
+@media (max-width:1020px) {
+  [data-look="doors"] .steps-header { grid-template-columns:1fr auto; }
+  [data-look="doors"] .steps-nav button { min-height:40px; }
+}
+[data-look]:not([data-look="modern"]) .steps-page .compare-table .best { box-shadow:inset 0 -3px 0 var(--accent); }
