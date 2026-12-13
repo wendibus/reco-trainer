@@ -7,12 +7,12 @@ type SceneKind = 'gap' | 'jump' | 'weak' | 'lost';
 /// A stretch of the clip worth a look (teachers.tracking_scenes in the worker); start/end are frame indices.
 type Scene = { id: string; kind: SceneKind; start: number; end: number; startTime: number; endTime: number; picks: Array<{ index: number }> };
 type Simulation = { id?: string; fps: number; videoDuration?: number; request?: { start: number; length: number; fraction: number; every: number }; every?: number; scenesTotal?: number; start?: number; length?: number; frames: SimulationFrame[]; slot?: 'a' | 'b'; video?: string; model?: string; package?: string | null; threshold?: number; scenes?: Scene[]; partial?: { done: number; total: number } };
-type TrackState = 'detected' | 'interpolated' | 'coasting' | 'lost';
+export type TrackState = 'detected' | 'interpolated' | 'coasting' | 'lost';
 type Resolved = { state: TrackState; x: number | null; y: number | null };
-type Slot = 'a' | 'b';
+export type Slot = 'a' | 'b';
 type LibraryModel = { packageID: string; displayName?: string; modelSize?: string; classes: string[]; sport?: string; isActive?: boolean };
 
-type Props = {
+export type BallTrackingProps = {
   language: Language;
   api: string;
   busy: boolean;
@@ -74,9 +74,9 @@ function resolve(detections: Array<{ x: number; y: number } | null>, lookaheadFr
 const sceneColor: Record<SceneKind, string> = { gap: '#e0902f', jump: '#d9534f', weak: '#c9a700', lost: '#8e8e93' };
 /// Gaps and jumps are the model's clear mistakes, so they start ticked; weak and lost stretches are offered.
 const defaultPicked = (simulation: Simulation | null) => new Set((simulation?.scenes ?? []).filter((scene) => scene.kind === 'gap' || scene.kind === 'jump').map((scene) => scene.id));
-const stateColor: Record<TrackState, string> = { detected: '#2fae6b', interpolated: '#e0902f', coasting: '#e0c22f', lost: 'transparent' };
+export const stateColor: Record<TrackState, string> = { detected: '#2fae6b', interpolated: '#e0902f', coasting: '#e0c22f', lost: 'transparent' };
 
-type Prepared = { simulation: Simulation; frames: SimulationFrame[]; fps: number; duration: number; resolved: Resolved[] };
+export type Prepared = { simulation: Simulation; frames: SimulationFrame[]; fps: number; duration: number; resolved: Resolved[] };
 
 function useStableSimulation(simulation: Simulation | null | undefined) {
   // The app re-fetches the worker status every ~900 ms, so the simulation prop is a
@@ -97,11 +97,11 @@ function prepare(simulation: Simulation | null, lookaheadSeconds: number): Prepa
 }
 
 /// Frame shown at a playback time; clips shorter than the longest one hold their last frame.
-function indexAt(prepared: Prepared, time: number) {
+export function indexAt(prepared: Prepared, time: number) {
   return Math.min(prepared.frames.length - 1, Math.max(0, Math.floor(time * prepared.fps + 1e-6)));
 }
 
-function summarize(prepared: Prepared) {
+export function summarize(prepared: Prepared) {
   const counts: Record<TrackState, number> = { detected: 0, interpolated: 0, coasting: 0, lost: 0 };
   for (const item of prepared.resolved) counts[item.state] += 1;
   const confidences = prepared.frames.flatMap((frame) => frame.ball ? [frame.ball.confidence] : []);
@@ -127,7 +127,8 @@ function loadSection(projectKey: string | undefined): SavedSection | null {
 
 const percent = (value: number) => `${Math.round(value * 100)} %`;
 
-export default function BallTrackingPlayer(props: Props) {
+/** Everything behind the simulation except its markup; both interfaces show it their own way. */
+export function useBallTracking(props: BallTrackingProps) {
   const t = text[props.language];
   const h = hintText[props.language];
   const [lookaheadSeconds, setLookaheadSeconds] = useState(0.7);
@@ -245,6 +246,24 @@ export default function BallTrackingPlayer(props: Props) {
   const canKeep = (props.stage?.index ?? 0) >= 3;
   const lookaheadFrames = Math.round(lookaheadSeconds * (shown[0]?.fps || 12));
 
+  const decline = () => setDeclinedKey(changeKey);
+
+  return {
+    t, h, lookaheadSeconds, setLookaheadSeconds, start, setStart, length, setLength, fraction, setFraction, every, setEvery,
+    sectionSeconds, time, setTime, isPlaying, setIsPlaying, compare, setCompare, choice, setChoice, cancelOpen,
+    setCancelOpen, gapsSent, ballModels, preparedA, preparedB, shown, duration, step, pickedFor, toggleScene, jumpTo,
+    addScenes, cancelRun, run, difference, simulating, asking, runningSlot, canKeep, lookaheadFrames, decline,
+  };
+}
+
+export default function BallTrackingPlayer(props: BallTrackingProps) {
+  const {
+    t, h, lookaheadSeconds, setLookaheadSeconds, start, setStart, length, setLength, fraction, setFraction, every, setEvery,
+    sectionSeconds, time, setTime, isPlaying, setIsPlaying, compare, setCompare, choice, setChoice, cancelOpen,
+    setCancelOpen, gapsSent, ballModels, preparedA, preparedB, shown, duration, step, pickedFor, toggleScene, jumpTo,
+    addScenes, cancelRun, run, difference, simulating, asking, runningSlot, canKeep, lookaheadFrames, decline,
+  } = useBallTracking(props);
+
   const modelPicker = (slot: Slot) => compare && <label className="ball-tracking-model" data-hint={h.simulationModel}>
     <span>{t.model}</span>
     <select value={choice[slot]} disabled={props.busy} onChange={(event) => setChoice((current) => ({ ...current, [slot]: event.target.value }))}>
@@ -277,7 +296,7 @@ export default function BallTrackingPlayer(props: Props) {
       <small className="ball-tracking-section-note">{sectionSeconds != null ? t.imagesAbout.replace('{n}', String(Math.max(1, Math.round(sectionSeconds * 12 / every)))) : t.fractionNote.replace('{p}', fraction === 1 ? t.whole : fraction === 0.5 ? '½' : fraction === 0.25 ? '¼' : '¾')}</small>
       {asking && <div className="ball-tracking-reanalyse" role="group" aria-label={t.reanalyse}><strong>{t.reanalyse}</strong>
         <button data-hint={h.reanalyseYes} type="button" className="primary-button" onClick={() => void run('a', false, true)}>{t.reanalyseYes}</button>
-        <button data-hint={h.reanalyseNo} type="button" className="secondary-button" onClick={() => setDeclinedKey(changeKey)}>{t.reanalyseNo}</button>
+        <button data-hint={h.reanalyseNo} type="button" className="secondary-button" onClick={decline}>{t.reanalyseNo}</button>
       </div>}
       {!compare && <button data-hint={h.pickClip} type="button" className="primary-button" onClick={() => void run('a')} disabled={props.busy}>{t.pick}</button>}
       {simulating && <div className="ball-tracking-progress">
@@ -338,7 +357,8 @@ export default function BallTrackingPlayer(props: Props) {
   </section>;
 }
 
-function SimulationStage({ prepared, index, api, slot }: { prepared: Prepared; index: number; api: string; slot: Slot }) {
+/// natural: the stage takes the shape of the video instead of a fixed height.
+export function SimulationStage({ prepared, index, api, slot, natural = false }: { prepared: Prepared; index: number; api: string; slot: Slot; natural?: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerSize, setContainerSize] = useState({ width: 640, height: 360 });
   useEffect(() => {
@@ -354,7 +374,7 @@ function SimulationStage({ prepared, index, api, slot }: { prepared: Prepared; i
   const frame = prepared.frames[index];
   const position = prepared.resolved[index];
   const fitted = frame ? fitRect(frame.width, frame.height, containerSize.width, containerSize.height) : null;
-  return <div className="ball-tracking-stage" ref={containerRef}>
+  return <div className="ball-tracking-stage" ref={containerRef} style={natural && frame ? { aspectRatio: `${frame.width} / ${frame.height}`, minHeight: 0, maxHeight: '62vh' } : undefined}>
     {frame && fitted && <>
       <img src={`${api}/api/simulation-frame?slot=${slot}&file=${encodeURIComponent(frame.file)}&v=${encodeURIComponent(prepared.simulation.id ?? '')}`} alt="" style={{ position: 'absolute', left: fitted.x, top: fitted.y, width: fitted.width, height: fitted.height }} />
       {position?.x != null && position.y != null && position.state !== 'lost' && <span
@@ -390,7 +410,7 @@ function SideSummary({ prepared, t }: { prepared: Prepared; t: (typeof text)[Lan
 
 /// The scenes of one simulation: a strip along the clip, a list to jump from, and the choice of
 /// which scenes go into the project as review candidates.
-function SceneList(props: { prepared: Prepared; index: number; picked: Set<string>; busy: boolean; t: (typeof text)[Language]; h: (typeof hintText)[Language]; onJump: (scene: Scene) => void; onToggle: (sceneId: string) => void; onAdopt: (scenes: string[]) => void }) {
+export function SceneList(props: { prepared: Prepared; index: number; picked: Set<string>; busy: boolean; t: (typeof text)[Language]; h: (typeof hintText)[Language]; onJump: (scene: Scene) => void; onToggle: (sceneId: string) => void; onAdopt: (scenes: string[]) => void }) {
   const { prepared, index, picked, t, h } = props;
   const scenes = prepared.simulation.scenes ?? [];
   const total = Math.max(1, prepared.frames.length);

@@ -22,7 +22,7 @@ try {
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
   const second = { ...frame('three', [box('b3', 'ball', 0.9)]), videoID: 'second', videoName: 'b.mp4' };
-  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const more = [];
+  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const more = [];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -33,6 +33,8 @@ try {
     if (path === '/api/ml-labeling/start') { started = route.request().postDataJSON(); return route.fulfill({ json: {} }); }
     if (path === '/api/projects') return route.fulfill({ json: { home: '/home/Reco Trainer', projects: [{ id: 'now', name: 'Test', place: '/', current: true, missing: false, sport: 'basketball', images: 2 }, { id: 'away', name: 'Away', place: '/', current: false, missing: true, sport: null, images: 0 }, { id: 'hall', name: 'Hall', place: '/', current: false, missing: false, sport: 'handball', images: 7 }] } });
     if (path === '/api/open-project' || path === '/api/new-project') { opened.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
+    if (['/api/benchmark-ground-truth', '/api/benchmark', '/api/activate-model', '/api/combine-models', '/api/simulate-ball-tracking', '/api/simulation-gaps'].includes(path)) { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
+    if (path === '/api/simulation-frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
     if (path === '/api/video-role') { const data = route.request().postDataJSON(); roles.push(data); state.videoRoles = { [data.videoID]: data.role }; return route.fulfill({ json: { status: state } }); }
     if (path === '/api/remove-video') { removed.push(route.request().postDataJSON().videoIDs); state.frames = state.frames.filter((item) => item.videoID !== 'second'); return route.fulfill({ json: { status: state } }); }
     if (path === '/api/restore-video') { removed.push('back'); state.frames = [...state.frames, second]; return route.fulfill({ json: { status: state } }); }
@@ -123,9 +125,53 @@ try {
   await page.getByRole('button', { name: 'Undo' }).click(); await card.waitFor();
   assert.deepEqual(removed, [['second'], 'back']);
 
+  // Model comparison: says what is missing, then compares on the checked test images.
+  const openCompare = async () => { await page.getByRole('button', { name: /Train$/ }).click(); await page.getByRole('button', { name: 'My models' }).click(); await page.getByRole('button', { name: /^Compare/ }).click(); };
+  const heldOut = { ...frame('test', [box('t', 'player', 0.9)]), videoID: 'held', videoName: 'c.mp4', heldOut: true, reviewStatus: 'candidate' };
+  state.frames = [...state.frames, heldOut];
+  const model = (packageID, isActive) => ({ packageID, displayName: packageID.toUpperCase(), sport: 'basketball', modelSize: 'nano', classes: ['ball', 'player'], isActive });
+  state.modelLibrary = { packages: [model('m1', true), model('m2', false)], activePackageID: 'm1' };
+  await page.reload(); await openCompare();
+  assert.equal(await page.getByRole('button', { name: 'Compare', exact: true }).isDisabled(), true);
+  await page.getByRole('button', { name: 'Check test images' }).click(); await page.locator('.independent-review').waitFor();
+  heldOut.reviewStatus = 'reviewed'; heldOut.annotations[0].source = 'manual';
+  await page.reload(); await openCompare();
+  await page.getByRole('button', { name: 'Compare', exact: true }).click();
+  for (let i = 0; i < 20 && calls.length < 2; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual(calls.map(([path]) => path), ['/api/benchmark-ground-truth', '/api/benchmark']);
+  const scores = (ball, player) => ({ qualityScore: 50, mAP50: .5, precision: .5, recall: .5, f1: .5, meanIoU: .5, truePositives: 5, falsePositives: 1, falseNegatives: 5, perClass: { ball: { ap50: ball, groundTruth: 5, truePositives: 2, recall: .4 }, player: { ap50: player, groundTruth: 5, truePositives: 3, recall: .6 } } });
+  state.benchmark = { groundTruth: { frameCount: 1, annotationCount: 1, classes: ['ball', 'player'], datasetID: 'd' }, latest: { datasetID: 'd', matchesGroundTruth: true, frameCount: 1, annotationCount: 1, modelCount: 2, successfulModelCount: 2, threshold: .05, device: 'cpu', rankingMethod: '', classes: ['ball', 'player'], results: [{ rank: 1, packageID: 'm2', status: 'completed', metrics: scores(.9, .2), meanLatencyMs: 12 }, { rank: 2, packageID: 'm1', status: 'completed', metrics: scores(.1, .8) }] } };
+  await page.reload(); await openCompare();
+  await page.getByRole('heading', { name: '“M2” does best' }).waitFor();
+  await page.locator('.compare-list').getByRole('button', { name: 'Use' }).click();
+  await page.getByRole('button', { name: 'Create combined model' }).click();
+  for (let i = 0; i < 20 && calls.length < 4; i += 1) await page.waitForTimeout(100);
+  assert.equal(calls[2][1].packageID, 'm2');
+  assert.deepEqual(calls[3][1].members, [{ packageID: 'm2', categories: ['ball'] }, { packageID: 'm1', categories: ['player'] }]);
+
+  // Ball tracking: choose a model and a section, then send a scene to the review.
+  calls.length = 0;
+  const track = async () => { await page.getByRole('button', { name: 'Tools' }).click(); await page.getByRole('button', { name: 'Simulate ball tracking' }).click(); };
+  await track();
+  await page.getByLabel(/^Model/).selectOption('m2'); await page.getByLabel(/^Section/).selectOption('share-0.5');
+  await page.getByRole('button', { name: 'Choose video' }).click();
+  for (let i = 0; i < 20 && !calls.length; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual([calls[0][1].slot, calls[0][1].package, calls[0][1].lengthFraction], ['a', 'm2', .5]);
+  const shot = (index, ball) => ({ file: `${index}.jpg`, timestamp: index / 12, width: 800, height: 400, ball: ball ? { x: 10, y: 10, confidence: .8 } : null });
+  state.simulation = { id: 'run', fps: 12, frames: Array.from({ length: 40 }, (_, index) => shot(index, index < 20)), model: 'M2', video: 'x.mp4', scenes: [{ id: 's1', kind: 'gap', start: 20, end: 39, startTime: 1.7, endTime: 3.2, picks: [{ index: 25 }, { index: 30 }] }] };
+  await page.reload(); await track();
+  await page.getByRole('heading', { name: 'Ball followed 70 % of the time' }).waitFor();
+  await page.getByRole('button', { name: 'Add 1 scenes (2 images)' }).click();
+  for (let i = 0; i < 20 && calls.length < 2; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual(calls[1][1].scenes, ['s1']);
+
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Back to the previous interface' }).click();
   await page.locator('.preview-header').waitFor();
+  // The old views still work on the same logic.
+  await page.getByRole('button', { name: 'Simulate ball tracking' }).click();
+  await page.locator('.ball-tracking-workspace .ball-tracking-summary').waitFor();
+  await page.getByRole('button', { name: 'Test models' }).click(); await page.locator('.benchmark-workspace .ranking-card').first().waitFor();
   assert.deepEqual(errors, []);
   console.log('steps-ui ok');
 } finally { await browser.close(); server.close(); }

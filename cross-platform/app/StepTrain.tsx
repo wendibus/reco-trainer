@@ -5,7 +5,6 @@ import ModelLibrary from './ModelLibrary';
 import { recoExportText } from './RecoExportDialog';
 import { stepText } from './stepText';
 import type { StepProps } from './StepsView';
-import ToolView from './ToolView';
 import { BatchReportPanel } from './TrainDialog';
 import { categoryColor } from './useTrainer';
 
@@ -13,12 +12,10 @@ import { categoryColor } from './useTrainer';
 export default function StepTrain({ trainer, go }: StepProps) {
   const {
     activeModel, advanced, anonymizeFraction, api, categoryName, changeAdvanced, createPackage, folderName, framesReady, h, hardwareText, isWorking,
-    language, runML, setAnonymizeFraction, chooseImport, setRecoExportOpen, setThreshold, setTrainDialogOpen, setWorkspaceView, stats, t, trainedModel, worker, workspaceView, x,
+    language, runML, setAnonymizeFraction, chooseImport, setRecoExportOpen, setThreshold, setTrainDialogOpen, setWorkspaceView, stats, t, trainedModel, worker, x,
   } = trainer;
   const s = stepText[language];
   const [models, setModels] = useState(false);
-
-  if (workspaceView === 'benchmark') return <div className="steps-tool"><ToolView trainer={trainer} /></div>;
 
   const measured = worker?.benchmark?.latest?.results.find((result) => result.packageID === activeModel?.packageID)?.metrics?.perClass;
   const rows = Object.entries(measured ?? {}).filter(([, value]) => value.groundTruth > 0).sort(([, a], [, b]) => b.recall - a.recall);

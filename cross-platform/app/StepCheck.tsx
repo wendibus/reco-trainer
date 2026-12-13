@@ -20,7 +20,8 @@ export default function StepCheck({ trainer, go }: StepProps) {
     selectedAnnotationID, selectedFrame, setEditorKeys, setMode, setSelectedAnnotationID, setSelectedFrameID, chooseFrame,
   } = trainer;
   const s = stepText[language];
-  const [all, setAll] = useState(false);
+  // The model comparison sends people here with a test image selected; those are reviewed in the full editor.
+  const [all, setAll] = useState(Boolean(selectedFrame?.heldOut && selectedFrame.reviewStatus === 'candidate'));
   const [saving, setSaving] = useState(false);
   const [undo, setUndo] = useState<{ frameID: string; boxes: LocalAnnotation[] }[]>([]);
 

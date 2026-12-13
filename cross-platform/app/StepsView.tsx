@@ -7,7 +7,9 @@ import StepLabel from './StepLabel';
 import StepTrain from './StepTrain';
 import StepVideos from './StepVideos';
 import { stepText } from './stepText';
-import ToolView from './ToolView';
+import ToolView, { trackingProps } from './ToolView';
+import CompareModels from './CompareModels';
+import TrackingView from './TrackingView';
 import { gpuText } from './GpuDialogs';
 import type { Language, Sport, Trainer } from './useTrainer';
 import './steps.css';
@@ -96,6 +98,8 @@ export default function StepsView({ trainer, onClassic }: { trainer: Trainer; on
     </header>
     {availableUpdate && availableUpdate.version !== dismissedUpdateVersion && <div className="update-banner"><span>{t.updateAvailable(availableUpdate.version)}</span><a href={availableUpdate.url} target="_blank" rel="noreferrer" className="update-banner-download">{t.updateDownload}</a><button data-hint={h.dismiss} type="button" className="update-banner-dismiss" onClick={() => dismissUpdate(availableUpdate.version)}>{t.updateDismiss}</button></div>}
     {(!workerOnline || worker?.error) && <div className="steps-error" role="alert">{workerOnline ? worker?.error : t.offline}</div>}
-    <div className="steps-main">{sideView ? <div className="steps-tool"><ToolView trainer={trainer} /></div> : <Step trainer={trainer} go={go} onNewProject={() => setNewProject(true)} />}</div>
+    <div className="steps-main">{workspaceView === 'benchmark' ? <CompareModels trainer={trainer} go={go} />
+      : workspaceView === 'simulation' ? <TrackingView key={worker?.projectRoot} {...trackingProps(trainer)} onCheck={() => go(2)} />
+      : sideView ? <div className="steps-tool"><ToolView trainer={trainer} /></div> : <Step trainer={trainer} go={go} onNewProject={() => setNewProject(true)} />}</div>
   </main>;
 }

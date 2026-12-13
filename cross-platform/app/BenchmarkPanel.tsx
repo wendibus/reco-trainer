@@ -5,7 +5,7 @@ type Language = 'de' | 'en' | 'es' | 'fr';
 type GroundTruth = { createdAt?: string; datasetID?: string; sport?: string; frameCount: number; annotationCount: number; classes: string[] };
 type PerClassMetrics = { groundTruth: number; predictions: number; truePositives: number; falsePositives: number; falseNegatives: number; precision: number; recall: number; f1: number; ap50: number; meanIoU: number };
 type Metrics = { qualityScore: number; mAP50: number; precision: number; recall: number; f1: number; meanIoU: number; truePositives: number; falsePositives: number; falseNegatives: number; perClass?: Record<string, PerClassMetrics> };
-type Result = { rank?: number | null; packageID: string; modelSize?: string; status: string; metrics?: Metrics; meanLatencyMs?: number; error?: string };
+export type Result = { rank?: number | null; packageID: string; modelSize?: string; status: string; metrics?: Metrics; meanLatencyMs?: number; error?: string };
 type Report = { createdAt?: string; runID?: string; datasetID?: string; matchesGroundTruth?: boolean; frameCount: number; annotationCount: number; modelCount: number; successfulModelCount: number; threshold: number; device: string; rankingMethod: string; classes: string[]; results: Result[] };
 type ModelPackage = { packageID: string; sport: string; modelSize: string; classes: string[] };
 
@@ -75,14 +75,14 @@ const readiness = {
   },
 };
 
-const metricHelp = {
+export const metricHelp = {
   de: [['Qualität', 'Gesamtrang: 70 % mAP@0.50 und 30 % F1. Höher ist besser.'], ['mAP@.50', 'Erkennungsqualität über viele Sicherheitsschwellen; eine Box zählt ab 50 % Überlappung als richtig.'], ['Präzision', 'Anteil der gemeldeten Treffer, die richtig sind. Hoch bedeutet wenige Fehlalarme.'], ['Recall', 'Anteil der vorhandenen Objekte, die gefunden wurden. Hoch bedeutet wenige übersehene Bälle.'], ['F1', 'Ausgleich zwischen Präzision und Recall.'], ['FP / FN', 'Falsche Treffer / übersehene echte Objekte. Weniger ist besser.'], ['Zeit/Bild', 'Mittlere Rechenzeit pro Bild. Niedriger ist schneller.'], ['Schwelle', 'Minimale Sicherheit. Niedriger findet mehr, erzeugt aber meist mehr Fehlalarme.']],
   en: [['Quality', 'Overall rank: 70% mAP@0.50 and 30% F1. Higher is better.'], ['mAP@.50', 'Detection quality across confidence levels; a box counts as correct from 50% overlap.'], ['Precision', 'Share of reported detections that are correct. High means fewer false alarms.'], ['Recall', 'Share of real objects that were found. High means fewer missed balls.'], ['F1', 'Balance between precision and recall.'], ['FP / FN', 'False detections / missed real objects. Lower is better.'], ['Time/image', 'Average processing time per image. Lower is faster.'], ['Threshold', 'Minimum confidence. Lower finds more but usually creates more false alarms.']],
   es: [['Calidad', 'Clasificación total: 70 % mAP@0.50 y 30 % F1. Un valor mayor es mejor.'], ['mAP@.50', 'Calidad de detección con varios niveles de confianza; un cuadro es correcto desde un 50 % de solapamiento.'], ['Precisión', 'Proporción de detecciones notificadas que son correctas.'], ['Cobertura', 'Proporción de objetos reales encontrados. Un valor alto significa menos balones omitidos.'], ['F1', 'Equilibrio entre precisión y cobertura.'], ['FP / FN', 'Detecciones falsas / objetos reales omitidos. Menos es mejor.'], ['Tiempo/imagen', 'Tiempo medio por imagen. Un valor menor es más rápido.'], ['Umbral', 'Confianza mínima. Un valor menor encuentra más, pero suele producir más falsas alarmas.']],
   fr: [['Qualité', 'Classement global : 70 % mAP@0.50 et 30 % F1. Plus élevé est meilleur.'], ['mAP@.50', 'Qualité de détection à plusieurs niveaux de confiance ; une boîte est correcte dès 50 % de chevauchement.'], ['Précision', 'Part des détections signalées qui sont correctes.'], ['Rappel', 'Part des objets réels trouvés. Une valeur élevée signifie moins de ballons manqués.'], ['F1', 'Équilibre entre précision et rappel.'], ['FP / FN', 'Fausses détections / objets réels manqués. Moins est meilleur.'], ['Temps/image', 'Temps moyen par image. Plus bas est plus rapide.'], ['Seuil', 'Confiance minimale. Plus bas trouve davantage, mais produit souvent plus de fausses alertes.']],
 } as const;
 
-const percent = (value?: number) => value == null ? '–' : `${(value * 100).toFixed(1)}%`;
+export const percent = (value?: number) => value == null ? '–' : `${(value * 100).toFixed(1)}%`;
 
 export default function BenchmarkPanel(props: Props) {
   const t = text[props.language];
