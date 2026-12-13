@@ -20,6 +20,7 @@ type Props = {
 };
 
 const MAX_POINTS = 32;
+const CLEAR_VIEW_KEY = 'reco-field-clear-view';
 const MIN_HIDE = 0.02;
 type Rect = [number, number, number, number];
 const EDGE_SNAP_PX = 8;
@@ -63,6 +64,11 @@ export default function FieldGeometryEditor({ language, api, frame, existing, vi
   const [hidden, setHidden] = useState<Rect[]>([]);
   const [hiding, setHiding] = useState(false);
   const [draft, setDraft] = useState<Rect | null>(null);
+  // The same picture without players and titles; the original stays until it is ready, and for good when it cannot be made.
+  const [clearWanted, setClearWanted] = useState(() => { try { return window.localStorage.getItem(CLEAR_VIEW_KEY) !== 'off'; } catch { return true; } });
+  const [clearImage, setClearImage] = useState<string | null>(null);
+  const [clearProblem, setClearProblem] = useState<string | null>(null);
+  const clearShown = clearWanted && clearImage !== null;
   const [finding, setFinding] = useState(false);
   const [found, setFound] = useState<number | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -71,6 +77,25 @@ export default function FieldGeometryEditor({ language, api, frame, existing, vi
   const stageRef = useRef<HTMLDivElement>(null);
   // The image spot (fractions) that has to stay at one place of the window while zooming.
   const zoomAnchor = useRef<{ spot: number[]; clientX: number; clientY: number } | null>(null);
+
+  useEffect(() => {
+    if (!clearWanted || clearImage) return;
+    const request = new AbortController();
+    setClearProblem(null);
+    fetch(`${api}/api/clear-view?id=${encodeURIComponent(frame.id)}`, { signal: request.signal }).then(async (response) => {
+      if (!response.ok) throw new Error(((await response.json()) as { error?: string }).error);
+      const picture = URL.createObjectURL(await response.blob());
+      if (request.signal.aborted) URL.revokeObjectURL(picture); else setClearImage(picture);
+    }).catch((failure: unknown) => { if (!request.signal.aborted) setClearProblem(failure instanceof Error ? failure.message : String(failure)); });
+    return () => request.abort();
+  }, [clearWanted, clearImage]);
+  useEffect(() => () => { if (clearImage) URL.revokeObjectURL(clearImage); }, [clearImage]);
+
+  function toggleClear(on: boolean) {
+    setClearWanted(on);
+    setClearProblem(null);
+    try { window.localStorage.setItem(CLEAR_VIEW_KEY, on ? 'on' : 'off'); } catch { /* not remembered */ }
+  }
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -187,7 +212,7 @@ export default function FieldGeometryEditor({ language, api, frame, existing, vi
     setFinding(true);
     setError(null);
     try {
-      const response = await fetch(`${api}/api/field-detect`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ frameId: frame.id, ignore: hidden, language }) });
+      const response = await fetch(`${api}/api/field-detect`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ frameId: frame.id, ignore: hidden, clearView: clearShown, language }) });
       const result = (await response.json()) as { error?: string; corners?: number[][] };
       if (!response.ok || !result.corners) throw new Error(result.error || 'Local worker failed');
       setCorners(result.corners);
@@ -238,6 +263,7 @@ export default function FieldGeometryEditor({ language, api, frame, existing, vi
         <h2 id="field-editor-title">{existing ? t.fieldEdit : t.fieldSet}</h2>
         <p data-hint={t.fieldPerVideo}>{t.fieldVideo(frame.videoName)}</p>
       </div>
+      <label className="cuda-toggle" data-hint={t.clearViewHint}><input type="checkbox" checked={clearWanted} onChange={(event) => toggleClear(event.target.checked)} />{t.clearView}</label>
       <button data-hint={t.autoHint} type="button" className="secondary-button" onClick={() => void findAutomatically()} disabled={finding || saving}>{finding ? t.autoFinding : t.autoFind}</button>
       <button data-hint={t.hideHint} type="button" className={`secondary-button${hiding ? ' active' : ''}`} aria-pressed={hiding} onClick={() => setHiding((current) => !current)} disabled={finding}>{hiding ? t.hideDone : t.hideAreas}</button>
       {hidden.length > 0 && <button data-hint={t.hideClear} type="button" className="secondary-button" onClick={() => setHidden([])} disabled={finding}>{t.hideClear} ({hidden.length})</button>}
@@ -252,7 +278,7 @@ export default function FieldGeometryEditor({ language, api, frame, existing, vi
     <div className="field-workspace-stage" ref={stageRef}>
       {imageFailed ? <div className="field-editor-missing">{t.frameMissing}</div> : <div className={`field-editor-image-wrap${hiding ? ' hiding' : ''}`} style={{ width: imageWidth || undefined }} onClick={addPoint} onPointerDown={startHide} onPointerMove={moveHide} onPointerUp={endHide} onPointerCancel={() => setDraft(null)}>
           <span className="field-editor-edge-catcher" aria-hidden="true" />
-          <img ref={imageRef} src={`${api}/api/frame?id=${encodeURIComponent(frame.id)}&s=${frame.width}x${frame.height}`} alt="" draggable={false} onLoad={(event) => setImageSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} onError={() => setImageFailed(true)} />
+          <img ref={imageRef} src={clearShown ? clearImage : `${api}/api/frame?id=${encodeURIComponent(frame.id)}&s=${frame.width}x${frame.height}`} alt="" draggable={false} onLoad={(event) => setImageSize({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} onError={() => { if (clearShown) { setClearImage(null); setClearWanted(false); } else setImageFailed(true); }} />
           <svg viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
             {count >= 4 && !crosses && <path className="field-editor-outside" fillRule="evenodd" d={`M0,0H1V1H0Z M${points.replace(/ /g, ' L').replace(/^/, '')}Z`} />}
             {[...hidden, ...(draft ? [[Math.min(draft[0], draft[2]), Math.min(draft[1], draft[3]), Math.max(draft[0], draft[2]), Math.max(draft[1], draft[3])] as Rect] : [])].map(([x0, y0, x1, y1], index) => <rect key={index} className="field-editor-hidden" x={x0} y={y0} width={x1 - x0} height={y1 - y0} vectorEffect="non-scaling-stroke" />)}
@@ -285,6 +311,7 @@ export default function FieldGeometryEditor({ language, api, frame, existing, vi
       <div className="field-workspace-title">
         <strong className={count < 4 || crosses ? 'field-editor-status' : 'field-editor-status done'} role="status">{statusText}</strong>
         <p>{hiding ? t.hideHint : found !== null ? t.autoDone(found) : t.editorIntro}</p>
+        {clearWanted && !clearImage && <p role="status">{clearProblem ? `${t.clearView}: ${clearProblem}` : t.clearViewWait}</p>}
         {error && <div className="benchmark-error" role="alert">{error}</div>}
       </div>
       {videoCount > 1 && <label className="cuda-toggle" data-hint={t.fieldPerVideo}><input type="checkbox" checked={applyToAll} onChange={(event) => setApplyToAll(event.target.checked)} />{t.fieldApplyAll(videoCount)}</label>}

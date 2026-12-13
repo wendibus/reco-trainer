@@ -7,6 +7,7 @@ from unittest import mock
 
 ROOT = Path(__file__).parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+import clear_view  # noqa: E402
 import project_store  # noqa: E402
 from test_label_import import load_module  # noqa: E402
 
@@ -113,6 +114,45 @@ class ProjectListTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             project_store.restore_video()
         self.assertTrue((root / "removed" / "frames" / "3.jpg").is_file())
+
+    def test_the_clear_view_is_kept_until_the_images_change(self):
+        try:
+            import numpy  # noqa: F401
+            from PIL import Image
+        except ImportError:
+            self.skipTest("numpy and Pillow are not installed")
+        self.worker.new_project({"name": "Field", "sport": "handball"})
+        root = self.worker.STATE.project_root
+        (root / "frames").mkdir(exist_ok=True)
+        frames = []
+        for index in range(6):
+            Image.new("RGB", (64, 36), (30, 120, 50)).save(root / "frames" / f"{index}.jpg")
+            frames.append({"id": str(index), "relativePath": f"frames/{index}.jpg", "videoID": "a", "videoName": "a.mp4", "timestamp": index, "width": 64, "height": 36, "annotations": [{"category": "player", "x": 1, "y": 1, "width": 5, "height": 9}]})
+        self.worker.STATE.update(project={**self.worker.STATE.project, "frames": frames})
+        first = self.worker.clear_view_for_frame("2")
+        with mock.patch.object(clear_view, "field_tool", side_effect=AssertionError("made again")):
+            self.assertEqual(self.worker.clear_view_for_frame("4"), first)
+        self.assertGreaterEqual(len(self.worker.detect_field_for_frame({"frameId": "2", "clearView": True})["corners"]), 4)
+        frames[0]["annotations"] = []
+        second = self.worker.clear_view_for_frame("2")
+        self.assertNotEqual(first, second)
+        self.assertEqual([path.name for path in second.parent.iterdir()], [second.name])
+        self.worker.STATE.update(project={**self.worker.STATE.project, "frames": frames[:4]})
+        with self.assertRaises(RuntimeError):
+            self.worker.clear_view_for_frame("2")
+        # With few images the video itself is read; a moving camera is noticed, and only once.
+        film = self.base / "film.mp4"
+        film.write_bytes(b"film")
+        self.worker.STATE.update(project={**self.worker.STATE.project, "videoSources": {"a": str(film)}})
+        taken = [{"path": str(root / "frames" / f"{index}.jpg"), "boxes": []} for index in range(6)]
+        with mock.patch.object(clear_view, "moments_from_video", return_value=taken) as read:
+            self.assertTrue(self.worker.clear_view_for_frame("2").is_file())
+            film.write_bytes(b"another film")
+            with mock.patch.object(clear_view, "field_tool", return_value={"steady": False}):
+                for _ in range(2):
+                    with self.assertRaises(RuntimeError):
+                        self.worker.clear_view_for_frame("2")
+        self.assertEqual(read.call_count, 2)
 
 
 if __name__ == "__main__":

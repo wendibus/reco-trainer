@@ -45,6 +45,9 @@
 - Words of the new interface are in `stepText.ts` (four languages). German addresses the user with "du".
 - Tools in the new interface: `CompareModels` (one button freezes the checked test images and compares) and `TrackingView`. The old
   `BenchmarkPanel` and `BallTrackingPlayer` stay for the old interface; tracking logic is shared in `useBallTracking`. Augmentation Studio is unchanged.
+- Field editor: "hide players" (`/api/clear-view`, `clear_view.py`, pictures in `field_detect.py`) is the median of project images of the
+  video with known boxes left out, or of moments read from the video when there are few; kept in `.runtime/clear-view`. A moving camera is
+  noticed and the original stays. On by default, choice stored in the browser; automatic finding uses it too.
 - The picture editor's shortcuts are global; `setEditorKeys(false)` keeps them off where no picture is edited.
 - Browser tests after a build (need Playwright, not part of the Python run): `tests/editor-ui.mjs`, `tests/steps-ui.mjs`.
 - Class names are ours and fixed per sport. Foreign names are only dealt with at import: `/api/import-classes` opens the picker and

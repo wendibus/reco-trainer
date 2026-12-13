@@ -4,10 +4,16 @@ No lines, no lens model, no sport: the floor is the large, fairly uniform surfac
 lower part of the frame. The frame is shrunk, its colours are grouped (k-means), the group
 that covers the most floor-like area is kept, gaps made by court lines are closed, and the
 outline of the biggest connected area is simplified to a few points. Areas the user hides
-("ignore") are left out of the colour grouping and of the result. numpy and Pillow only."""
+("ignore") are left out of the colour grouping and of the result. numpy and Pillow only.
+
+clear_view() shows the field without players: the same idea as "clear view" in Reco Minimap.
+
+Also a small program, for a worker whose own Python lacks numpy: JSON in on stdin, JSON out."""
 from __future__ import annotations
 
+import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +131,21 @@ def _kmeans(samples: np.ndarray, k: int, rng: np.random.Generator) -> tuple[np.n
     return centres, labels
 
 
+def _with_reflections(floor: np.ndarray, chroma: np.ndarray, usable: np.ndarray) -> np.ndarray:
+    """Adds the parts of the floor where windows or lamps are reflected, or that lie in shadow: they
+    have the hue of the floor, only paler or stronger. Nothing above the floor found so far is added."""
+    colour = chroma[floor].mean(axis=0)
+    strength = float((colour ** 2).sum())
+    if strength < 12 ** 2:  # a grey floor has no hue to go by
+        return floor
+    share = (chroma @ colour) / strength
+    rest = np.sqrt(((chroma - share[..., None] * colour) ** 2).sum(axis=2))
+    similar = (share > 0.2) & (rest < 14) & usable
+    similar[:int(np.percentile(np.nonzero(floor)[0], 2))] = False
+    closed = _shift_any(_shift_any(similar | floor, CLOSE_RADIUS, True), CLOSE_RADIUS, False) & usable
+    return _fill_holes(_largest_component(closed)) & usable
+
+
 def detect_field(image_path: Path, ignore: list[list[float]] | None = None) -> dict[str, Any]:
     """Outline of the floor as fractional corners, plus the share of the frame it covers.
     ignore: rectangles [x0, y0, x1, y1] (fractions) that are hidden from the detection."""
@@ -155,29 +176,105 @@ def detect_field(image_path: Path, ignore: list[list[float]] | None = None) -> d
     distance = ((features.reshape(-1, 1, features.shape[2]) - centres[None, :, :]) ** 2).sum(axis=2)
     label_map = distance.argmin(axis=1).reshape(height, width)
 
-    best_mask, best_score = None, 0.0
+    best_component, best_score = None, 0.0
+    tried: set[tuple[int, ...]] = set()
     for index in range(len(centres)):
         # Lighting often splits one floor into several close colours: join those.
-        close = [other for other in range(len(centres)) if np.linalg.norm(centres[other] - centres[index]) < MERGE_DISTANCE]
-        mask = np.isin(label_map, close) & usable
-        area = mask.mean()
-        if area < MIN_AREA:
-            continue
-        rows = np.flatnonzero(mask.any(axis=1))
-        lower = mask[height // 3:].mean()
-        score = 0.4 * area + 0.6 * lower if rows.size else 0.0
-        if score > best_score:
-            best_mask, best_score = mask, score
-    if best_mask is None:
+        close = tuple(other for other in range(len(centres)) if np.linalg.norm(centres[other] - centres[index]) < MERGE_DISTANCE)
+        for group in (close, (index,)):  # alone as well: a wooden ceiling can have nearly the colour of the floor
+            if group in tried:
+                continue
+            tried.add(group)
+            mask = np.isin(label_map, group) & usable
+            if mask.mean() < MIN_AREA / 2:
+                continue
+            closed = _shift_any(_shift_any(mask, CLOSE_RADIUS, True), CLOSE_RADIUS, False) & usable
+            # The floor fills the lower part of the picture; a ceiling, wall or sky fills the upper one.
+            closed[:height // 5] = False
+            component = _fill_holes(_largest_component(closed)) & usable
+            if component.mean() < MIN_AREA / 2:
+                continue
+            component = _with_reflections(component, small - luma, usable)
+            if component.mean() < MIN_AREA:
+                continue
+            score = float(component[height * 2 // 3:].mean() - component[:height // 2].mean())
+            if score > best_score:
+                best_component, best_score = component, score
+    if best_component is None:
         raise FieldNotFound("No large, even surface found.")
-
-    closed = _shift_any(_shift_any(best_mask, CLOSE_RADIUS, True), CLOSE_RADIUS, False) & usable
-    component = _fill_holes(_largest_component(closed)) & usable
+    component = best_component
     coverage = float(component.mean())
-    if coverage < MIN_AREA:
-        raise FieldNotFound("The surface found is too small to be the field.")
     ys_idx, xs_idx = np.nonzero(component)
     cloud = np.stack([xs_idx + 0.5, ys_idx + 0.5], axis=1)
     hull = _simplify(_convex_hull(cloud), MAX_POINTS)
     corners = [[round(float(min(1, max(0, x / width))), 4), round(float(min(1, max(0, y / height))), 4)] for x, y in hull]
     return {"corners": corners, "coverage": round(coverage, 3)}
+
+
+CLEAR_VIEW_WIDTH = 2560   # enough to place points exactly, small enough for the memory
+BOX_MARGIN = 0.08         # boxes sit tight; shadows and arms stick out a little
+MIN_MOMENTS = 3           # with fewer uncovered moments a title could win, so then all of them count
+
+
+STEADY_SHARE = 0.75       # measured: 0.86 and more with a fixed camera, 0.63 and less with a panning one
+
+
+def clear_view(moments: list[dict[str, Any]], output: Path) -> bool:
+    """The field without players: per pixel the median of several moments of one video. Whatever
+    moves or is only shown for a while (players, titles) disappears, because the floor is visible
+    most of the time. moments: {"path", "boxes"}; known boxes of players and balls (fractions
+    [x0, y0, x1, y1]) are left out as well, which helps where somebody stands for long.
+    Answers False, and writes nothing, when the camera moves: the moments do not fit together then."""
+    size: tuple[int, int] | None = None
+    images, masks = [], []
+    for moment in moments:
+        with Image.open(moment["path"]) as source:
+            if size is None:
+                width = min(CLEAR_VIEW_WIDTH, source.width)
+                size = (width, max(1, round(source.height * width / source.width)))
+            source.draft("RGB", size)
+            images.append(np.asarray(source.convert("RGB").resize(size, Image.BILINEAR), dtype=np.uint8))
+        mask = np.zeros((size[1], size[0]), dtype=bool)
+        for x0, y0, x1, y1 in moment.get("boxes") or []:
+            dx, dy = (x1 - x0) * BOX_MARGIN, (y1 - y0) * BOX_MARGIN
+            mask[max(0, int((y0 - dy) * size[1])):max(0, math.ceil((y1 + dy) * size[1])), max(0, int((x0 - dx) * size[0])):max(0, math.ceil((x1 + dx) * size[0]))] = True
+        masks.append(mask)
+    if not images or size is None:
+        raise ValueError("no images")
+    result = np.empty_like(images[0])
+    for top in range(0, size[1], 64):  # in strips, so that the copies stay small
+        part = slice(top, top + 64)
+        covered = np.stack([mask[part] for mask in masks], axis=-1)
+        covered &= (covered.shape[-1] - covered.sum(axis=-1, keepdims=True)) >= MIN_MOMENTS
+        values = np.stack([image[part] for image in images], axis=-1).astype(np.uint16)  # y, x, colour, moment
+        values[np.broadcast_to(covered[:, :, None, :], values.shape)] = 999  # sorts behind every real value
+        values.sort(axis=-1)
+        middle = (len(images) - covered.sum(axis=-1)) // 2
+        result[part] = np.take_along_axis(values, np.broadcast_to(middle[:, :, None, None], (*values.shape[:3], 1)), axis=-1)[..., 0]
+    def coarse(image: np.ndarray) -> np.ndarray:
+        return np.asarray(Image.fromarray(image).resize((320, 180), Image.BILINEAR), dtype=np.int16)
+
+    plain = coarse(result)
+    steady = [float((np.abs(coarse(image) - plain).max(axis=2) < 24).mean()) for image in images]
+    if float(np.median(steady)) < STEADY_SHARE:
+        return False
+    partial = output.with_name(output.name + ".part")
+    Image.fromarray(result).save(partial, format="JPEG", quality=92)
+    partial.replace(output)
+    return True
+
+
+def main() -> None:
+    request = json.load(sys.stdin)
+    if request["action"] == "clear-view":
+        answer: dict[str, Any] = {"steady": clear_view(request["moments"], Path(request["output"]))}
+    else:
+        try:
+            answer = detect_field(Path(request["path"]), request.get("ignore"))
+        except FieldNotFound:
+            answer = {"notFound": True}
+    print(json.dumps(answer))
+
+
+if __name__ == "__main__":
+    main()

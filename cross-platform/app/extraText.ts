@@ -13,6 +13,7 @@ export type ExtraText = {
   importOnnx: string;
   editorIntro: string;
   zoomIn: string; zoomOut: string; zoomHint: string; pointLabel: (index: number) => string;
+  clearView: string; clearViewHint: string; clearViewWait: string;
   autoFind: string; autoFinding: string; autoDone: (points: number) => string; hideAreas: string; hideDone: string; hideClear: string; hideHint: string; autoHint: string;
   pointPrompt: (index: number) => string; crossing: string;
   pointCount: (count: number) => string; removeLast: string; reset: string; frameMissing: string; cancel: string; save: string; close: string;
@@ -31,6 +32,7 @@ export const extraText: Record<ExtraLanguage, ExtraText> = {
     consistency: 'Konsistenz prüfen', flagDetector: 'Zweiter Detektor uneinig', flagVanished: 'Spieler fehlen plötzlich', flagVlm: 'VLM: Boxen prüfen',
     importLabels: 'Labels importieren', importDataset: 'Datensatz importieren', importLabelsCandidates: 'Als Vorschläge',
     importOnnx: 'ONNX-Modell importieren',
+    clearView: 'Spieler ausblenden', clearViewHint: 'Setzt das Bild aus bis zu 25 Momenten des Videos zusammen. Wer sich bewegt, verschwindet, genau wie eingeblendete Titel. Ausschalten zeigt das Originalbild. Bei einer Kamera, die sich bewegt, besser ausschalten.', clearViewWait: 'Spieler werden ausgeblendet …',
     autoFind: 'Automatisch finden', autoFinding: 'Suche …', autoDone: (n) => `Spielfeld gefunden (${n} Punkte). Prüfe die Ränder und ziehe Punkte bei Bedarf.`, hideAreas: 'Bereiche ausblenden', hideDone: 'Fertig', hideClear: 'Ausblendungen löschen', hideHint: 'Zieh im Bild Rechtecke über Störendes (Zuschauer, Nachbarfeld, Netze, Bank). Die Suche ignoriert sie.', autoHint: 'Sucht nur den Rand des Spielfelds, ohne Linien oder Sportart. Du kannst das Ergebnis danach per Hand anpassen.',
     editorIntro: 'Klicke der Reihe nach auf den Spielfeldrand. Läuft das Feld aus dem Bild, setze den Punkt an den Bildrand. Ziehen verschiebt einen Punkt, Doppelklick entfernt ihn.',
     zoomIn: 'Vergrößern', zoomOut: 'Verkleinern', zoomHint: 'Auch mit Strg oder ⌘ und dem Mausrad. Scrollen verschiebt das Bild.', pointLabel: (index) => `Punkt ${index}, mit Pfeiltasten verschieben, mit Entf löschen`,
@@ -49,6 +51,7 @@ export const extraText: Record<ExtraLanguage, ExtraText> = {
     consistency: 'Check consistency', flagDetector: 'Second detector disagrees', flagVanished: 'Players suddenly missing', flagVlm: 'VLM: check boxes',
     importLabels: 'Import labels', importDataset: 'Import dataset', importLabelsCandidates: 'As suggestions',
     importOnnx: 'Import ONNX model',
+    clearView: 'Hide players', clearViewHint: 'Puts the picture together from up to 25 moments of the video. Whatever moves disappears, and so do titles. Switch it off to see the original picture. Better off when the camera moves.', clearViewWait: 'Hiding players …',
     autoFind: 'Find automatically', autoFinding: 'Searching …', autoDone: (n) => `Field found (${n} points). Check the edges and drag points if needed.`, hideAreas: 'Hide areas', hideDone: 'Done', hideClear: 'Clear hidden areas', hideHint: 'Drag rectangles over anything that gets in the way (spectators, neighbouring court, nets, bench). The search ignores them.', autoHint: 'Only looks for the edge of the field, no lines and no sport. Adjust the result by hand afterwards.',
     editorIntro: 'Click along the edge of the field, in order. Where the field leaves the picture, put the point on the picture edge. Drag a point to move it, double-click to remove it.',
     zoomIn: 'Zoom in', zoomOut: 'Zoom out', zoomHint: 'Also with Ctrl or ⌘ and the mouse wheel. Scroll to move the picture.', pointLabel: (index) => `Point ${index}, arrow keys move it, Delete removes it`,
@@ -67,6 +70,7 @@ export const extraText: Record<ExtraLanguage, ExtraText> = {
     consistency: 'Comprobar coherencia', flagDetector: 'El segundo detector discrepa', flagVanished: 'Faltan jugadores de repente', flagVlm: 'VLM: revisar cuadros',
     importLabels: 'Importar etiquetas', importDataset: 'Importar conjunto de datos', importLabelsCandidates: 'Como sugerencias',
     importOnnx: 'Importar modelo ONNX',
+    clearView: 'Ocultar jugadores', clearViewHint: 'Compone la imagen a partir de hasta 25 momentos del vídeo. Lo que se mueve desaparece, igual que los títulos. Desactívalo para ver la imagen original. Mejor desactivado si la cámara se mueve.', clearViewWait: 'Ocultando jugadores …',
     autoFind: 'Buscar automáticamente', autoFinding: 'Buscando …', autoDone: (n) => `Campo encontrado (${n} puntos). Revisa los bordes y arrastra puntos si hace falta.`, hideAreas: 'Ocultar zonas', hideDone: 'Listo', hideClear: 'Borrar zonas ocultas', hideHint: 'Arrastra rectángulos sobre lo que moleste (público, campo vecino, redes, banquillo). La búsqueda los ignora.', autoHint: 'Solo busca el borde del campo, sin líneas ni deporte. Después puedes ajustarlo a mano.',
     editorIntro: 'Haz clic en orden a lo largo del borde del campo. Si el campo sale de la imagen, coloca el punto en el borde de la imagen. Arrastra un punto para moverlo; doble clic para quitarlo.',
     zoomIn: 'Acercar', zoomOut: 'Alejar', zoomHint: 'También con Ctrl o ⌘ y la rueda del ratón. Desplázate para mover la imagen.', pointLabel: (index) => `Punto ${index}, las flechas lo mueven, Supr lo elimina`,
@@ -85,6 +89,7 @@ export const extraText: Record<ExtraLanguage, ExtraText> = {
     consistency: 'Vérifier la cohérence', flagDetector: 'Second détecteur en désaccord', flagVanished: 'Joueurs soudainement absents', flagVlm: 'VLM : vérifier les boîtes',
     importLabels: 'Importer des annotations', importDataset: 'Importer un jeu de données', importLabelsCandidates: 'Comme suggestions',
     importOnnx: 'Importer un modèle ONNX',
+    clearView: 'Masquer les joueurs', clearViewHint: 'Compose l’image à partir de 25 moments de la vidéo au plus. Ce qui bouge disparaît, les titres aussi. Désactive pour voir l’image d’origine. À désactiver si la caméra bouge.', clearViewWait: 'Les joueurs sont masqués …',
     autoFind: 'Trouver automatiquement', autoFinding: 'Recherche …', autoDone: (n) => `Terrain trouvé (${n} points). Vérifiez les bords et déplacez des points si besoin.`, hideAreas: 'Masquer des zones', hideDone: 'Terminé', hideClear: 'Effacer les zones masquées', hideHint: 'Tracez des rectangles sur ce qui gêne (public, terrain voisin, filets, banc). La recherche les ignore.', autoHint: 'Ne cherche que le bord du terrain, sans lignes ni sport. Ajustez ensuite à la main.',
     editorIntro: 'Cliquez dans l’ordre le long du bord du terrain. Si le terrain sort de l’image, placez le point sur le bord de l’image. Faites glisser un point pour le déplacer, double-cliquez pour le supprimer.',
     zoomIn: 'Zoom avant', zoomOut: 'Zoom arrière', zoomHint: 'Aussi avec Ctrl ou ⌘ et la molette. Faites défiler pour déplacer l’image.', pointLabel: (index) => `Point ${index}, les flèches le déplacent, Suppr le supprime`,

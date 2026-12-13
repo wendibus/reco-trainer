@@ -22,7 +22,7 @@ try {
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
   const second = { ...frame('three', [box('b3', 'ball', 0.9)]), videoID: 'second', videoName: 'b.mp4' };
-  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const more = [];
+  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; let clearView = false; const more = [];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -38,6 +38,7 @@ try {
     if (path === '/api/video-role') { const data = route.request().postDataJSON(); roles.push(data); state.videoRoles = { [data.videoID]: data.role }; return route.fulfill({ json: { status: state } }); }
     if (path === '/api/remove-video') { removed.push(route.request().postDataJSON().videoIDs); state.frames = state.frames.filter((item) => item.videoID !== 'second'); return route.fulfill({ json: { status: state } }); }
     if (path === '/api/restore-video') { removed.push('back'); state.frames = [...state.frames, second]; return route.fulfill({ json: { status: state } }); }
+    if (path === '/api/clear-view') return clearView ? route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' }) : route.fulfill({ status: 409, json: { error: 'needs at least 5 images' } });
     if (path === '/api/working-videos') return route.fulfill({ json: { count: 2 } });
     if (path === '/api/more-images') { more.push(route.request().postDataJSON()); return route.fulfill({ json: { needsFile: more.length === 1 } }); }
     if (path === '/api/ml-labeling/select') picked = route.request().postDataJSON().pick;
@@ -124,6 +125,18 @@ try {
   await page.locator('.remove-video button[type=submit]').click(); await card.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'Undo' }).click(); await card.waitFor();
   assert.deepEqual(removed, [['second'], 'back']);
+
+  // Field editor: without players when that is possible, the original otherwise and on request.
+  const picture = page.locator('.field-workspace img'); const without = page.getByLabel('Hide players');
+  await page.locator('.steps-video').first().click();
+  await page.getByText('needs at least 5 images').waitFor(); assert.match(await picture.getAttribute('src'), /api\/frame/);
+  await page.locator('.field-workspace').getByRole('button', { name: 'Cancel' }).click();
+  clearView = true; await page.locator('.steps-video').first().click();
+  await page.waitForFunction(() => document.querySelector('.field-workspace img')?.getAttribute('src')?.startsWith('blob:'));
+  await without.uncheck(); assert.match(await picture.getAttribute('src'), /api\/frame/);
+  await page.locator('.field-workspace').getByRole('button', { name: 'Cancel' }).click();
+  await page.locator('.steps-video').first().click(); assert.equal(await without.isChecked(), false);
+  await page.locator('.field-workspace').getByRole('button', { name: 'Cancel' }).click();
 
   // Model comparison: says what is missing, then compares on the checked test images.
   const openCompare = async () => { await page.getByRole('button', { name: /Train$/ }).click(); await page.getByRole('button', { name: 'My models' }).click(); await page.getByRole('button', { name: /^Compare/ }).click(); };

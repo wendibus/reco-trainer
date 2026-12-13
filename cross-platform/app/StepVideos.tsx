@@ -31,9 +31,10 @@ export default function StepVideos({ trainer, go, onNewProject }: StepProps) {
   }, [worker?.selectedFolder, isWorking, frames.length]);
 
   function openField(name: string) {
-    const first = frames.find((frame) => (frame.videoName ?? '') === name);
-    if (!first) return;
-    setSelectedFrameID(first.id);
+    // From the middle of the video: the first picture is often a title.
+    const own = frames.filter((frame) => (frame.videoName ?? '') === name);
+    if (!own.length) return;
+    setSelectedFrameID(own[Math.floor(own.length / 2)].id);
     setFieldEditorOpen(true);
   }
 
