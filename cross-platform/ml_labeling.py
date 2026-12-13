@@ -457,13 +457,13 @@ def restore_ml_mark(frame: dict) -> None:
         frame["mlLabeling"] = previous
 
 
-def mark_existing_frames(project: dict, run: str, categories: list[str], scope: str, info: dict) -> int:
+def mark_existing_frames(project: dict, run: str, categories: list[str], scope: str, info: dict, only: set[str] | None = None) -> int:
     """Puts images of the project into a labeling run. Skipped: images the user confirmed as empty and
-    those that already have every chosen class. Returns how many images take part."""
+    those that already have every chosen class. only: ids of the images to take. Returns how many images take part."""
     count = 0
     for frame in project.get("frames", []):
         annotations = frame.get("annotations") or []
-        if frame.get("emptyConfirmed") or (scope == "unlabelled" and annotations) or (scope == "candidates" and frame.get("reviewStatus") != "candidate"):
+        if (only is not None and frame.get("id") not in only) or frame.get("emptyConfirmed") or (scope == "unlabelled" and annotations) or (scope == "candidates" and frame.get("reviewStatus") != "candidate"):
             continue
         if set(categories) <= {annotation.get("category") for annotation in annotations}:
             continue
@@ -705,7 +705,7 @@ def ml_labeling_job(payload: dict, stages_before: int = 0) -> None:
                 raise RuntimeError(localized("Aus den Videos ließen sich keine Bilder lesen.", "No images could be read from the videos.", "No se pudieron leer imágenes de los vídeos.", "Aucune image n’a pu être lue dans les vidéos."))
         project = load_project(root) or project
         if existing:
-            images = mark_existing_frames(project, run, categories, str(payload.get("scope") or "all"), run_info)
+            images = mark_existing_frames(project, run, categories, str(payload.get("scope") or "all"), run_info, set(payload["frameIds"]) if isinstance(payload.get("frameIds"), list) else None)
             if not images:
                 raise RuntimeError(localized(
                     "Kein Bild braucht diese Klassen: Sie sind überall schon markiert oder das Bild ist als leer bestätigt.",

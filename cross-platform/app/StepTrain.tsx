@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AdvancedOptions } from './AdvancedOptions';
 import ClassShape from './ClassShape';
 import ModelLibrary from './ModelLibrary';
+import { hardCasesIntro, hardCasesTitle } from './HardCasesView';
 import { recoExportText } from './RecoExportDialog';
 import { stepText } from './stepText';
 import type { StepProps } from './StepsView';
@@ -46,6 +47,7 @@ export default function StepTrain({ trainer, go }: StepProps) {
       </div>
       {rows.length > 0 && <ul className="steps-results">{rows.map(([name, value]) => <li key={name}><span><ClassShape name={name} color={categoryColor(name)} />{categoryName(name)}</span><i><b style={{ width: `${value.recall * 100}%`, background: categoryColor(name) }} /></i><span>{s.found(value.truePositives, value.groundTruth)}</span></li>)}</ul>}
       {weak && <div className="steps-tip"><div><h3>{s.tip(weak)}</h3><p>{s.tipHint}</p></div><button data-hint={s.addVideosHint} type="button" onClick={() => go(0)}>{s.addVideos}</button></div>}
+      {trainedModel && <div className="steps-undo"><span>{hardCasesIntro(language)}</span><button data-hint={hardCasesIntro(language)} type="button" className="secondary-button" onClick={() => setWorkspaceView('hard-cases')}>{hardCasesTitle(language)}</button></div>}
       <BatchReportPanel language={language} api={api} busy={isWorking} onApply={setThreshold} />
       <AdvancedOptions language={language} tierInfo={worker?.hardwareTier} registry={worker?.modelRegistry ?? []} settings={advanced} onChange={changeAdvanced} />
       <label className="steps-field" data-hint={x.anonTrainHint}>{x.anonTrain}<select value={anonymizeFraction} onChange={(event) => setAnonymizeFraction(Number(event.target.value))} disabled={!worker?.mlReady}>{[0, 0.1, 0.25, 0.5].map((value) => <option key={value} value={value}>{value === 0 ? x.anonTrainOff : `${Math.round(value * 100)} %`}</option>)}</select></label>

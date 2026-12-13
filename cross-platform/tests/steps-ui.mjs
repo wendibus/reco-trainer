@@ -22,7 +22,7 @@ try {
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
   const second = { ...frame('three', [box('b3', 'ball', 0.9)]), videoID: 'second', videoName: 'b.mp4' };
-  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; let clearView = false; const more = [];
+  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const hardCases = []; let clearView = false; const more = [];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -35,6 +35,9 @@ try {
     if (path === '/api/open-project' || path === '/api/new-project') { opened.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
     if (['/api/benchmark-ground-truth', '/api/benchmark', '/api/activate-model', '/api/combine-models', '/api/simulate-ball-tracking', '/api/simulation-gaps'].includes(path)) { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: { status: state } }); }
     if (path === '/api/simulation-frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
+    if (path === '/api/hard-cases') return route.fulfill({ json: { cases: hardCases, videos: [{ id: 'vid', name: 'a.mp4', images: 2, found: true }, { id: 'gone', name: 'gone.mp4', images: 4, found: false }], modelKnowsBall: true } });
+    if (path === '/api/hard-cases/image') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
+    if (path.startsWith('/api/hard-cases/')) { calls.push([path, route.request().postDataJSON()]); return route.fulfill({ json: {} }); }
     if (path === '/api/video-role') { const data = route.request().postDataJSON(); roles.push(data); state.videoRoles = { [data.videoID]: data.role }; return route.fulfill({ json: { status: state } }); }
     if (path === '/api/remove-video') { removed.push(route.request().postDataJSON().videoIDs); state.frames = state.frames.filter((item) => item.videoID !== 'second'); return route.fulfill({ json: { status: state } }); }
     if (path === '/api/restore-video') { removed.push('back'); state.frames = [...state.frames, second]; return route.fulfill({ json: { status: state } }); }
@@ -162,21 +165,52 @@ try {
   assert.equal(calls[2][1].packageID, 'm2');
   assert.deepEqual(calls[3][1].members, [{ packageID: 'm2', categories: ['ball'] }, { packageID: 'm1', categories: ['player'] }]);
 
-  // Ball tracking: choose a model and a section, then send a scene to the review.
+  // Ball tracking: choose a video, a model and a section, then see what the model sees at every moment.
   calls.length = 0;
-  const track = async () => { await page.getByRole('button', { name: 'Tools' }).click(); await page.getByRole('button', { name: 'Simulate ball tracking' }).click(); };
-  await track();
+  const tool = async (name) => { await page.getByRole('button', { name: 'Tools' }).click(); await page.locator('.steps-menu').getByRole('button', { name, exact: true }).click(); };
+  await tool('Ball tracking');
   await page.getByLabel(/^Model/).selectOption('m2'); await page.getByLabel(/^Section/).selectOption('share-0.5');
-  await page.getByRole('button', { name: 'Choose video' }).click();
+  await page.getByRole('button', { name: 'Follow the ball' }).click();
   for (let i = 0; i < 20 && !calls.length; i += 1) await page.waitForTimeout(100);
-  assert.deepEqual([calls[0][1].slot, calls[0][1].package, calls[0][1].lengthFraction], ['a', 'm2', .5]);
-  const shot = (index, ball) => ({ file: `${index}.jpg`, timestamp: index / 12, width: 800, height: 400, ball: ball ? { x: 10, y: 10, confidence: .8 } : null });
-  state.simulation = { id: 'run', fps: 12, frames: Array.from({ length: 40 }, (_, index) => shot(index, index < 20)), model: 'M2', video: 'x.mp4', scenes: [{ id: 's1', kind: 'gap', start: 20, end: 39, startTime: 1.7, endTime: 3.2, picks: [{ index: 25 }, { index: 30 }] }] };
-  await page.reload(); await track();
+  assert.deepEqual([calls[0][1].slot, calls[0][1].videoID, calls[0][1].package, calls[0][1].lengthFraction, calls[0][1].closely], ['a', 'vid', 'm2', .5, true]);
+  const shot = (index, confidence) => ({ file: `${index}.jpg`, timestamp: index / 12, width: 800, height: 400, ball: confidence ? { x: 10 + index, y: 10, width: 8, height: 8, confidence } : null });
+  state.simulation = { id: 'run', fps: 12, frames: Array.from({ length: 40 }, (_, index) => shot(index, index < 20 ? .8 : index < 30 ? .1 : 0)), model: 'M2', video: 'x.mp4', scenes: [] };
+  await page.reload(); await tool('Ball tracking');
   await page.getByRole('heading', { name: 'Ball followed 70 % of the time' }).waitFor();
-  await page.getByRole('button', { name: 'Add 1 scenes (2 images)' }).click();
-  for (let i = 0; i < 20 && calls.length < 2; i += 1) await page.waitForTimeout(100);
-  assert.deepEqual(calls[1][1].scenes, ['s1']);
+  await page.getByRole('button', { name: 'Pause' }).click();
+  const now = page.locator('.tracking-state h3'); const at = page.getByLabel('Position in the video');
+  await at.fill(String(10 / 12)); await now.getByText('Detected').waitFor(); await page.locator('.tracking-closeup.detected').waitFor();
+  await at.fill(String(22 / 12)); await now.getByText('Guessed').waitFor();
+  await page.getByRole('button', { name: 'Next place it is lost' }).click(); await at.fill(String(32 / 12)); await now.getByText('Lost').waitFor();
+  // A model that hardly believes its finds: say so and offer to count them.
+  state.simulation = { ...state.simulation, id: 'shy', frames: Array.from({ length: 40 }, (_, index) => shot(index, .12)) };
+  await page.reload(); await tool('Ball tracking');
+  await page.getByRole('heading', { name: 'Not found' }).waitFor();
+  await page.getByRole('button', { name: 'Count from 10 %' }).click();
+  await page.getByRole('heading', { name: 'Ball followed 100 % of the time' }).waitFor();
+  await page.getByText('Many of them may be wrong').waitFor();
+
+  // Tricky images: search, answer with keys and clicks, take them over.
+  calls.length = 0;
+  await page.getByRole('button', { name: 'Find tricky images' }).click();
+  await page.getByLabel(/^gone\.mp4/).isDisabled();
+  await page.getByRole('button', { name: /^Quick/ }).click(); await page.getByRole('button', { name: 'Search', exact: true }).click();
+  for (let i = 0; i < 20 && !calls.length; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual(calls[0], ['/api/hard-cases/find', { videos: ['vid'], effort: 'quick', language: 'en' }]);
+  const trail = [0, 1, 2].map((index) => ({ file: `t/${index}.jpg`, ball: null }));
+  const hard = (id, kind, guess) => ({ id, kind, videoName: 'a.mp4', timestamp: 65, width: 800, height: 400, guess, at: 1, trail });
+  hardCases.push(hard('lost', 'lost', null), hard('weak', 'weak', { x: 100, y: 100, width: 20, height: 20, confidence: .1 }), hard('third', 'jump', { x: 300, y: 100, width: 20, height: 20, confidence: .1 }));
+  await page.reload(); await tool('Find tricky images'); calls.length = 0;
+  await page.getByRole('heading', { name: 'Is this the ball?' }).waitFor(); await page.getByText('0 of 3 answered').waitFor();
+  await page.keyboard.press('Enter'); await page.getByText('1 of 3 answered').waitFor();
+  await page.keyboard.press('0'); await page.getByText('2 of 3 answered').waitFor();
+  await page.getByRole('heading', { name: 'Where is the ball?' }).waitFor();
+  const big = await page.locator('.hard-picture').boundingBox(); await page.mouse.click(big.x + big.width / 2, big.y + big.height / 2);
+  await page.getByRole('button', { name: /^Yes, this is the ball/ }).click(); await page.getByRole('heading', { name: 'All answered' }).waitFor();
+  assert.deepEqual(calls.slice(0, 2).map(([, data]) => [data.id, data.answer?.x ?? data.answer]), [['weak', 100], ['third', 'none']]);
+  assert.equal(calls[2][1].id, 'lost'); assert(Math.abs(calls[2][1].answer.x + calls[2][1].answer.width / 2 - 400) < 2, JSON.stringify(calls[2]));
+  await page.getByRole('button', { name: 'Add 3 images' }).click(); await page.getByRole('button', { name: 'Go to checking' }).waitFor();
+  assert.equal(calls.at(-1)[0], '/api/hard-cases/adopt');
 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('button', { name: 'Back to the previous interface' }).click();

@@ -9,7 +9,8 @@ import StepVideos from './StepVideos';
 import { stepText } from './stepText';
 import ToolView, { trackingProps } from './ToolView';
 import CompareModels from './CompareModels';
-import TrackingView from './TrackingView';
+import HardCasesView, { hardCasesIntro, hardCasesTitle } from './HardCasesView';
+import TrackingView, { trackingTitle } from './TrackingView';
 import { gpuText } from './GpuDialogs';
 import type { Language, Sport, Trainer } from './useTrainer';
 import './steps.css';
@@ -22,7 +23,7 @@ const LANGUAGES: [Language, string][] = [['de', 'Deutsch'], ['en', 'English'], [
 export default function StepsView({ trainer, onClassic }: { trainer: Trainer; onClassic: () => void }) {
   const {
     api, availableUpdate, chooseLanguage, dismissUpdate, dismissedUpdateVersion, frames, h, hintsEnabled, isWorking, language, runML,
-    setCategory, setConsistencyOpen, setEditorKeys, setExportOpen, setOnboardingChoiceOpen, setSport, setWhatsNewOpen, setWorkspaceView, simulationLabel,
+    setCategory, setConsistencyOpen, setEditorKeys, setExportOpen, setOnboardingChoiceOpen, setSport, setWhatsNewOpen, setWorkspaceView,
     sport, t, toggleHints, trainedModel, useCuda, worker, workerOnline, workspaceView, x, framesReady, advanced, revealTrainingFolder, videoNames, fieldFor,
   } = trainer;
   const s = stepText[language];
@@ -73,7 +74,8 @@ export default function StepsView({ trainer, onClassic }: { trainer: Trainer; on
         <button data-hint={s.tools} type="button" aria-expanded={menu === 'tools'} onClick={() => setMenu(menu === 'tools' ? null : 'tools')}>{s.tools}</button>
         <button data-hint={s.settings} type="button" aria-expanded={menu === 'settings'} onClick={() => setMenu(menu === 'settings' ? null : 'settings')}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true"><circle cx="8" cy="8" r="7" /><ellipse cx="8" cy="8" rx="3" ry="7" /><path d="M1 8h14" /></svg>{s.settings}</button>
         {menu === 'tools' && <div className="steps-menu">
-          <button data-hint={h.viewSimulation} type="button" onClick={() => tool(() => setWorkspaceView('simulation'))}>{simulationLabel}</button>
+          <button data-hint={h.viewSimulation} type="button" onClick={() => tool(() => setWorkspaceView('simulation'))}>{trackingTitle(language)}</button>
+          <button data-hint={hardCasesIntro(language)} type="button" onClick={() => tool(() => setWorkspaceView('hard-cases'))}>{hardCasesTitle(language)}</button>
           <button data-hint={h.viewAugment} type="button" onClick={() => tool(() => setWorkspaceView('augment'))}>Augmentation Studio</button>
           <hr />
           <button data-hint={h.consistency} type="button" disabled={isWorking || !framesReady || !worker?.mlReady} onClick={() => tool(() => setConsistencyOpen(true))}>{x.consistency}</button>
@@ -92,14 +94,15 @@ export default function StepsView({ trainer, onClassic }: { trainer: Trainer; on
           <button data-hint={h.help} type="button" onClick={() => tool(() => setOnboardingChoiceOpen(true))}>{t.help}</button>
           <button data-hint={h.whatsNew} type="button" onClick={() => tool(() => setWhatsNewOpen(true))}>{s.news}</button>
           <hr />
-          <button data-hint={s.backToOldHint} type="button" onClick={onClassic}>{s.backToOld}</button>
+          <button data-hint={s.backToOldHint} type="button" onClick={() => { if (workspaceView === 'hard-cases') setWorkspaceView('training'); onClassic(); }}>{s.backToOld}</button>
         </div>}
       </div>
     </header>
     {availableUpdate && availableUpdate.version !== dismissedUpdateVersion && <div className="update-banner"><span>{t.updateAvailable(availableUpdate.version)}</span><a href={availableUpdate.url} target="_blank" rel="noreferrer" className="update-banner-download">{t.updateDownload}</a><button data-hint={h.dismiss} type="button" className="update-banner-dismiss" onClick={() => dismissUpdate(availableUpdate.version)}>{t.updateDismiss}</button></div>}
     {(!workerOnline || worker?.error) && <div className="steps-error" role="alert">{workerOnline ? worker?.error : t.offline}</div>}
     <div className="steps-main">{workspaceView === 'benchmark' ? <CompareModels trainer={trainer} go={go} />
-      : workspaceView === 'simulation' ? <TrackingView key={worker?.projectRoot} {...trackingProps(trainer)} onCheck={() => go(2)} />
+      : workspaceView === 'simulation' ? <TrackingView key={worker?.projectRoot} {...trackingProps(trainer)} onHardCases={() => setWorkspaceView('hard-cases')} />
+      : workspaceView === 'hard-cases' ? <HardCasesView key={worker?.projectRoot} trainer={trainer} go={go} />
       : sideView ? <div className="steps-tool"><ToolView trainer={trainer} /></div> : <Step trainer={trainer} go={go} onNewProject={() => setNewProject(true)} />}</div>
   </main>;
 }

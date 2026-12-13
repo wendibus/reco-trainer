@@ -8,7 +8,7 @@ type SceneKind = 'gap' | 'jump' | 'weak' | 'lost';
 type Scene = { id: string; kind: SceneKind; start: number; end: number; startTime: number; endTime: number; picks: Array<{ index: number }> };
 type Simulation = { id?: string; fps: number; videoDuration?: number; request?: { start: number; length: number; fraction: number; every: number }; every?: number; scenesTotal?: number; start?: number; length?: number; frames: SimulationFrame[]; slot?: 'a' | 'b'; video?: string; model?: string; package?: string | null; threshold?: number; scenes?: Scene[]; partial?: { done: number; total: number } };
 export type TrackState = 'detected' | 'interpolated' | 'coasting' | 'lost';
-type Resolved = { state: TrackState; x: number | null; y: number | null };
+export type Resolved = { state: TrackState; x: number | null; y: number | null };
 export type Slot = 'a' | 'b';
 type LibraryModel = { packageID: string; displayName?: string; modelSize?: string; classes: string[]; sport?: string; isActive?: boolean };
 
@@ -89,8 +89,10 @@ function useStableSimulation(simulation: Simulation | null | undefined) {
 }
 
 // The look-ahead is set in seconds, so it means the same at every density of images.
-function prepare(simulation: Simulation | null, lookaheadSeconds: number): Prepared | null {
-  if (!simulation || !simulation.frames.length) return null;
+function prepare(whole: Simulation | null, lookaheadSeconds: number, surely = 0): Prepared | null {
+  if (!whole || !whole.frames.length) return null;
+  // Finds below the chosen confidence do not count.
+  const simulation = surely ? { ...whole, frames: whole.frames.map((frame) => frame.ball && frame.ball.confidence < surely ? { ...frame, ball: null } : frame) } : whole;
   const fps = simulation.fps || 12;
   const detections = simulation.frames.map((frame) => frame.ball ? { x: frame.ball.x, y: frame.ball.y } : null);
   return { simulation, frames: simulation.frames, fps, duration: simulation.frames.length / fps, resolved: resolve(detections, Math.round(lookaheadSeconds * fps)) };
@@ -128,7 +130,8 @@ function loadSection(projectKey: string | undefined): SavedSection | null {
 const percent = (value: number) => `${Math.round(value * 100)} %`;
 
 /** Everything behind the simulation except its markup; both interfaces show it their own way. */
-export function useBallTracking(props: BallTrackingProps) {
+/// options: closely = also look at wide pictures part by part; surely = from which confidence a find counts.
+export function useBallTracking(props: BallTrackingProps, { closely = false, surely = 0 } = {}) {
   const t = text[props.language];
   const h = hintText[props.language];
   const [lookaheadSeconds, setLookaheadSeconds] = useState(0.7);
@@ -172,8 +175,8 @@ export function useBallTracking(props: BallTrackingProps) {
   const ballClass = props.sport === 'hockey' ? 'puck' : 'ball';
   const ballModels = useMemo(() => (props.models ?? []).filter((model) => model.classes?.includes(ballClass) && (!props.sport || !model.sport || model.sport === props.sport)), [props.models, props.sport, ballClass]);
 
-  const preparedA = useMemo(() => prepare(a.simulation, lookaheadSeconds), [a.simulation, lookaheadSeconds]);
-  const preparedB = useMemo(() => compare ? prepare(b.simulation, lookaheadSeconds) : null, [compare, b.simulation, lookaheadSeconds]);
+  const preparedA = useMemo(() => prepare(a.simulation, lookaheadSeconds, surely), [a.simulation, lookaheadSeconds, surely]);
+  const preparedB = useMemo(() => compare ? prepare(b.simulation, lookaheadSeconds, surely) : null, [compare, b.simulation, lookaheadSeconds, surely]);
   const shown = [preparedA, preparedB].filter((item): item is Prepared => item !== null);
   const duration = Math.max(0, ...shown.map((item) => item.duration));
   const step = 1 / Math.max(1, ...shown.map((item) => item.fps));
@@ -211,12 +214,12 @@ export function useBallTracking(props: BallTrackingProps) {
     try { await props.post('/api/simulation-cancel', { keep }); } catch { /* surfaced via props.error from worker status */ }
   }
 
-  async function run(slot: Slot, sameVideo = false, again = false) {
+  async function run(slot: Slot, sameVideo = false, again = false, videoID = '') {
     setGapsSent(false);
     setRunning({ slot });
     try {
       await props.post('/api/simulate-ball-tracking', {
-        slot, sameVideo, again, start: startSeconds, length: lengthSeconds, lengthFraction: fraction || undefined, every, model: props.modelSize || 'nano', package: choice[slot] || undefined, threshold: 0.25, language: props.language,
+        slot, sameVideo, again, videoID: videoID || undefined, start: startSeconds, length: lengthSeconds, lengthFraction: fraction || undefined, every, model: props.modelSize || 'nano', package: choice[slot] || undefined, threshold: surely ? 0.05 : 0.25, closely: closely || undefined, language: props.language,
       });
     } catch { setRunning(null); /* surfaced via props.error from worker status */ }
   }
@@ -357,8 +360,7 @@ export default function BallTrackingPlayer(props: BallTrackingProps) {
   </section>;
 }
 
-/// natural: the stage takes the shape of the video instead of a fixed height.
-export function SimulationStage({ prepared, index, api, slot, natural = false }: { prepared: Prepared; index: number; api: string; slot: Slot; natural?: boolean }) {
+function SimulationStage({ prepared, index, api, slot }: { prepared: Prepared; index: number; api: string; slot: Slot }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerSize, setContainerSize] = useState({ width: 640, height: 360 });
   useEffect(() => {
@@ -374,7 +376,7 @@ export function SimulationStage({ prepared, index, api, slot, natural = false }:
   const frame = prepared.frames[index];
   const position = prepared.resolved[index];
   const fitted = frame ? fitRect(frame.width, frame.height, containerSize.width, containerSize.height) : null;
-  return <div className="ball-tracking-stage" ref={containerRef} style={natural && frame ? { aspectRatio: `${frame.width} / ${frame.height}`, minHeight: 0, maxHeight: '62vh' } : undefined}>
+  return <div className="ball-tracking-stage" ref={containerRef}>
     {frame && fitted && <>
       <img src={`${api}/api/simulation-frame?slot=${slot}&file=${encodeURIComponent(frame.file)}&v=${encodeURIComponent(prepared.simulation.id ?? '')}`} alt="" style={{ position: 'absolute', left: fitted.x, top: fitted.y, width: fitted.width, height: fitted.height }} />
       {position?.x != null && position.y != null && position.state !== 'lost' && <span
@@ -410,7 +412,7 @@ function SideSummary({ prepared, t }: { prepared: Prepared; t: (typeof text)[Lan
 
 /// The scenes of one simulation: a strip along the clip, a list to jump from, and the choice of
 /// which scenes go into the project as review candidates.
-export function SceneList(props: { prepared: Prepared; index: number; picked: Set<string>; busy: boolean; t: (typeof text)[Language]; h: (typeof hintText)[Language]; onJump: (scene: Scene) => void; onToggle: (sceneId: string) => void; onAdopt: (scenes: string[]) => void }) {
+function SceneList(props: { prepared: Prepared; index: number; picked: Set<string>; busy: boolean; t: (typeof text)[Language]; h: (typeof hintText)[Language]; onJump: (scene: Scene) => void; onToggle: (sceneId: string) => void; onAdopt: (scenes: string[]) => void }) {
   const { prepared, index, picked, t, h } = props;
   const scenes = prepared.simulation.scenes ?? [];
   const total = Math.max(1, prepared.frames.length);

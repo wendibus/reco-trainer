@@ -218,7 +218,7 @@ export function useTrainer() {
   const [fieldOfferSkipped, setFieldOfferSkipped] = useState(false);
   const [addingVideos, setAddingVideos] = useState<(MlLabelingInfo & { pick: VideoPick }) | null>(null);
   const [mlLabeling, setMlLabeling] = useState<MlLabelingInfo | null>(null);
-  const [workspaceView, setWorkspaceView] = useState<'training' | 'benchmark' | 'simulation' | 'augment'>('training');
+  const [workspaceView, setWorkspaceView] = useState<'training' | 'benchmark' | 'simulation' | 'hard-cases' | 'augment'>('training');
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [walkthroughStep, setWalkthroughStep] = useState(0);

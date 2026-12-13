@@ -43,6 +43,11 @@
 - Shared building blocks: `FrameStage`, `EditorToolbar`, `EditorControls`, `FrameList`, `ReviewBars`, `ModelLibrary`, `ToolView`,
   `AppDialogs`, `FieldGeometryEditor`. A change there has to be checked in both interfaces.
 - Words of the new interface are in `stepText.ts` (four languages). German addresses the user with "du".
+- `TrackingView` is only for watching (detected, guessed, lost; close-up that follows the ball). Finding images for labeling is `HardCasesView`
+  with `hard_cases.py` (`/api/hard-cases/*`): short moments spread over whole videos, one picture per mistake, answers kept in
+  `.runtime/hard-cases`. Adopted pictures stay candidates until the own model has marked the other classes, so half-marked pictures never train.
+  Both use `find-balls-closely` (whole picture plus the labeling tiles). Training still squeezes whole pictures: on a 3840x1040 video a ball
+  is about 3x11 pixels there, so models stay unsure about it. Measured: square tiles find more balls than tiles shaped like the video.
 - Tools in the new interface: `CompareModels` (one button freezes the checked test images and compares) and `TrackingView`. The old
   `BenchmarkPanel` and `BallTrackingPlayer` stay for the old interface; tracking logic is shared in `useBallTracking`. Augmentation Studio is unchanged.
 - Field editor: "hide players" (`/api/clear-view`, `clear_view.py`, pictures in `field_detect.py`) is the median of project images of the

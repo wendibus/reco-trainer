@@ -64,6 +64,14 @@ from clear_view import (  # standard library only: the field without players, fi
     clear_view_for_frame,
     detect_field_for_frame,
 )
+from hard_cases import (  # standard library only: pictures the model has trouble with
+    add_hard_case_video,
+    adopt_hard_cases_job,
+    answer_hard_case,
+    find_hard_cases_job,
+    hard_cases_info,
+    image_path as hard_case_image,
+)
 from ml_labeling import (  # standard library only: labeling with SAM 3, the own model and Qwen
     ML_LABELING,
     ml_labeling_extractors,
@@ -1449,6 +1457,14 @@ def simulation_video(payload: dict) -> Path:
                 "El vídeo de esta simulación ya no está. Haz clic en «Seleccionar vídeo».", "La vidéo de cette simulation n’est plus là. Cliquez sur « Sélectionner une vidéo ».",
             ))
         return video
+    if payload.get("videoID"):
+        video = find_video_source(STATE.project or {}, str(payload["videoID"]), STATE.selected_folder)
+        if video is None:
+            raise RuntimeError(localized(
+                "Das Video liegt nicht mehr am alten Platz. Bitte „Andere Datei“ wählen.", "The video is no longer where it was. Please choose “Another file”.",
+                "El vídeo ya no está donde estaba. Elige «Otro archivo».", "La vidéo n’est plus à sa place. Choisissez « Autre fichier ».",
+            ))
+        return video
     if simulation_slot(payload) == "b" and payload.get("sameVideo"):
         video = STATE.simulation_videos.get("a")
         if video is None or not video.is_file():
@@ -1603,7 +1619,7 @@ def simulate_ball_tracking(video: Path, payload: dict) -> None:
             STATE.update(progress=0.35 + 0.65 * done / max(total, 1), stage=stage(3, detect_label), message=f"{detect_label} … {done}/{total}")
 
         detections = run_json([
-            str(venv_python), str(worker), "simulate-ball-tracking",
+            str(venv_python), str(worker), "find-balls-closely" if payload.get("closely") else "simulate-ball-tracking",
             "--project", str(root), "--frames-dir", str(frames_dir),
             "--model", model, "--threshold", str(threshold), "--language", language,
             "--partial", str(partial_path),
@@ -2998,6 +3014,21 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if route.path == "/api/hard-cases/image":
+            root = STATE.project_root
+            target = hard_case_image(root, (parse_qs(route.query).get("file") or [""])[0]) if root else None
+            if target is None:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            data = target.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.add_cors()
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "private, max-age=3600")  # a new search has new names
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if route.path == "/api/simulation-frame":
             root = STATE.project_root
             file_name = (parse_qs(route.query).get("file") or [""])[0]
@@ -3014,7 +3045,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(HTTPStatus.OK)
             self.add_cors()
             self.send_header("Content-Type", "image/jpeg")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "private, max-age=3600")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -3216,6 +3247,17 @@ class Handler(BaseHTTPRequestHandler):
                 video = simulation_video(payload)
                 job = JOBS.submit("simulate-ball-tracking", simulate_ball_tracking, video, payload)
                 self.json_response({"ok": True, "video": str(video), "job": job})
+            elif self.path == "/api/hard-cases":
+                self.json_response({"ok": True, **hard_cases_info()})
+            elif self.path == "/api/hard-cases/video":
+                self.json_response({"ok": True, **add_hard_case_video(str(payload.get("videoID") or ""), select_video_files(several=False)[0])})
+            elif self.path == "/api/hard-cases/find":
+                self.json_response({"ok": True, "job": JOBS.submit("hard-cases", find_hard_cases_job, payload)})
+            elif self.path == "/api/hard-cases/answer":
+                answer_hard_case(payload)
+                self.json_response({"ok": True})
+            elif self.path == "/api/hard-cases/adopt":
+                self.json_response({"ok": True, "job": JOBS.submit("adopt-hard-cases", adopt_hard_cases_job, payload)})
             elif self.path == "/api/simulation-gaps":
                 job = JOBS.submit("simulation-gaps", simulation_gaps_to_candidates, payload)
                 self.json_response({"ok": True, "job": job})

@@ -1402,6 +1402,58 @@ def find_extra_balls(args: argparse.Namespace) -> None:
     print(json.dumps({"frames": results, "model": model_label}, ensure_ascii=False))
 
 
+def find_balls_closely(args: argparse.Namespace) -> None:
+    """The most likely ball of every image of a folder, for the search for tricky pictures
+    (hard_cases.py) and for watching the ball tracking on wide videos. The detector shrinks every image to a few hundred pixels, and on a wide one the
+    ball is gone then, so wide images are also looked at in the same tiles as labeling uses.
+
+    Prints one JSON blob {"frames": [{"file", "ball": {"x", "y" (centre), "width", "height",
+    "confidence"} | null}], "model"}. Weak finds are included; the caller decides what counts.
+    --partial works as in simulate_ball_tracking."""
+    from PIL import Image
+    import sam3_labeler
+
+    project_root = Path(args.project).resolve()
+    document = require_project(project_root, args.language)
+    paths = sorted(path for path in Path(args.frames_dir).resolve().iterdir() if path.suffix.lower() == ".jpg")
+    sport = str(document["sport"])
+    ball_category = "puck" if sport == "hockey" else "ball"
+    category_map = detection_category_map([ball_category])
+    model, model_size, package_classes, model_label = simulation_ball_model(args, project_root, ball_category)
+    device = detect_device()
+    batch_size = training_profile(model_size, device)["batch_size"] if device != "cpu" else 1
+    results: list[dict[str, Any]] = []
+    print(f"RECO_PROGRESS 0 {len(paths)}", file=sys.stderr, flush=True)
+    partial_path = Path(args.partial) if args.partial else None
+    if partial_path:
+        partial_path.write_text(json.dumps({"model": model_label}, ensure_ascii=False) + "\n", encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="reco-balls-") as scratch:
+        for path in paths:
+            with Image.open(path) as source:
+                image = source.convert("RGB")
+            width, height = image.size
+            windows = [None, *(sam3_labeler.tiles(width, height) if max(width, height) > sam3_labeler.TILE_ABOVE else [])]
+            files = [path]
+            for number, window in enumerate(windows[1:]):
+                files.append(Path(scratch) / f"{number}.jpg")
+                image.crop(window).save(files[-1], quality=95)
+            best: dict[str, float] | None = None
+            for start in range(0, len(files), batch_size):
+                batch = files[start:start + batch_size]
+                for window, detections in zip(windows[start:], normalize_detection_batch(model.predict([str(item) for item in batch], threshold=args.threshold), len(batch))):
+                    left, top = window[:2] if window else (0, 0)
+                    for box in all_ball_boxes(detections, category_map, ball_category, package_classes, sport):
+                        corners = (box["x1"] + left, box["y1"] + top, box["x2"] + left, box["y2"] + top)
+                        if (best is None or box["confidence"] > best["confidence"]) and not (window and sam3_labeler.touches_inner_edge(corners, window, width, height)):
+                            best = {"x": (corners[0] + corners[2]) / 2, "y": (corners[1] + corners[3]) / 2, "width": corners[2] - corners[0], "height": corners[3] - corners[1], "confidence": box["confidence"]}
+            results.append({"file": path.name, "ball": best})
+            if partial_path:
+                with partial_path.open("a", encoding="utf-8") as partial:
+                    partial.write(json.dumps(results[-1], ensure_ascii=False) + "\n")
+            print(f"RECO_PROGRESS {len(results)} {len(paths)}", file=sys.stderr, flush=True)
+    print(json.dumps({"frames": results, "model": model_label}, ensure_ascii=False))
+
+
 def gap_search_window(x: float, y: float, radius: float, width: int, height: int, minimum: int = 384) -> tuple[int, int, int, int]:
     """Square window (left, top, right, bottom) around a predicted ball position, at least
     `minimum` pixels wide so the model still sees some surroundings, moved back inside the
@@ -6187,6 +6239,16 @@ def build_parser() -> argparse.ArgumentParser:
     combine_parser.add_argument("--name", default="")
     combine_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
     combine_parser.set_defaults(func=combine_models)
+
+    closely_parser = commands.add_parser("find-balls-closely")
+    closely_parser.add_argument("--project", required=True)
+    closely_parser.add_argument("--frames-dir", required=True)
+    closely_parser.add_argument("--model", choices=MODEL_CLASSES, default="nano")
+    closely_parser.add_argument("--package", default="", help="library package ID to use instead of the active model")
+    closely_parser.add_argument("--threshold", type=float, default=0.08)
+    closely_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
+    closely_parser.add_argument("--partial", default=None)
+    closely_parser.set_defaults(func=find_balls_closely)
 
     simulate_parser = commands.add_parser("simulate-ball-tracking")
     simulate_parser.add_argument("--project", required=True)
