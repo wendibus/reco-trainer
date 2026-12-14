@@ -1,6 +1,6 @@
 {
   "name": "reco-local-trainer",
-  "version": "0.38.5",
+  "version": "0.38.9",
   "private": true,
   "engines": {
     "node": ">=22.13.0"

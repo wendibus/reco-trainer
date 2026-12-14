@@ -286,6 +286,11 @@ def load(project_root: Path, download: Any, language: str, device: str) -> Clean
     """The cleaner with its models. `download(project_root, registry id, language)` gives a model file."""
     import rfdetr
 
+    if not hasattr(rfdetr, "RFDETRKeypointPreview"):  # set up before RF-DETR 1.8
+        raise SystemExit({"de": "Die ML-Umgebung ist zu alt dafür. Klicke einmal auf „ML einrichten“ und versuche es noch einmal.",
+                          "es": "El entorno de ML es demasiado antiguo. Haz clic una vez en «Configurar ML» e inténtalo de nuevo.",
+                          "fr": "L’environnement ML est trop ancien. Cliquez une fois sur « Configurer le ML » et réessayez."}.get(
+                              language, "The ML environment is too old for this. Click “Set up ML” once and try again."))
     files = [Path(download(project_root, key, language)) for key in ("yunet-face", "ppocr-text-detector", "lama-inpainting")]
     if files[2].is_dir():
         files[2] = next(files[2].rglob("*.onnx"))

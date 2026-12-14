@@ -1,0 +1,64 @@
+Reco Trainer AI – test version @VERSION@
+======================================
+
+Everything runs on your own computer. Videos and images are not sent anywhere.
+
+
+1. Prepare once
+
+   Windows   Open the command prompt and run these two lines:
+                winget install Python.Python.3.12
+                winget install Gyan.FFmpeg
+             Then close the window.
+
+   Mac       Apple silicon and macOS 14 or newer.
+             With Homebrew (brew.sh) in the terminal:  brew install python@3.12 ffmpeg
+
+   Linux     Ubuntu/Debian:  sudo apt install python3 python3-venv ffmpeg zenity
+
+
+2. Start
+
+   Unpack the whole ZIP file first, do not start from inside it.
+   If an older Reco Trainer is running, quit it first.
+
+   Windows   Double-click “Start Windows.bat”.
+             If Windows warns you: “More info”, then “Run anyway”.
+
+   Mac       Double-click “Start Mac.command”.
+             If macOS blocks the file: System Settings > Privacy & Security >
+             “Open Anyway” at the bottom.
+
+   Linux     In a terminal in this folder:  ./"Start Linux.sh"
+
+   The browser opens by itself. Keep the black window open.
+
+
+3. Set up
+
+   Click “New interface” at the top, choose a project folder and add videos.
+   Then once  Settings > Set up ML.  This downloads a few gigabytes and takes
+   about 10 to 30 minutes, depending on your connection. It installs everything for training and export.
+
+
+4. What is downloaded when?
+
+   Set up ML                   training, detection, all program parts for the export
+   Export “For sharing”        the models for it on first use, about 900 MB
+   Thorough labeling           SAM 3 and Qwen on first use, several GB.
+                               SAM 3 has its own licence from Meta, which you accept.
+
+
+5. Share a dataset without personal data
+
+   Tools > Export dataset > “For sharing, without personal data”
+   Please really look at every image. The program sometimes misses logos and banners;
+   cover those with the mouse. No program can guarantee complete anonymity.
+   If in doubt leave an image out, especially when children can be seen.
+
+
+6. If something does not work
+
+   Tools > Copy log file. Send it back with a short description:
+   What did you click, what happened, which system do you have?
+   Have a quick look first: the log can contain folder and video names.

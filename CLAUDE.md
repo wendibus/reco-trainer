@@ -77,6 +77,7 @@
   Measured as Reco sees it (three 10 s stretches, 59 training images): followed 44/30/52 % with a model from cleaned images, 42/22/50 % from the originals,
   41 of 42 samples the ball, but only with the threshold set on original images (0.50). Set on cleaned ones it was 0.10 and most samples were no ball.
   `anonymize.py` is the older, weaker blur; it only serves the training option "anonymized training images" and must not be used for sharing.
+- ZIP for testers: `scripts/package-tester.sh <folder>` (one ZIP for three systems, guides in `scripts/tester/`). It packs only files git knows.
 - The picture editor's shortcuts are global; `setEditorKeys(false)` keeps them off where no picture is edited.
 - Browser tests after a build (need Playwright, not part of the Python run): `tests/editor-ui.mjs`, `tests/steps-ui.mjs`.
 - Class names are ours and fixed per sport. Foreign names are only dealt with at import: `/api/import-classes` opens the picker and

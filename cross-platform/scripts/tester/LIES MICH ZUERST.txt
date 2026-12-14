@@ -1,0 +1,64 @@
+Reco Trainer AI – Testversion @VERSION@
+=====================================
+
+Alles läuft auf deinem eigenen Rechner. Videos und Bilder werden nirgendwohin geschickt.
+
+
+1. Einmal vorbereiten
+
+   Windows   Eingabeaufforderung öffnen und diese zwei Zeilen ausführen:
+                winget install Python.Python.3.12
+                winget install Gyan.FFmpeg
+             Danach das Fenster schließen.
+
+   Mac       Apple-Chip und macOS 14 oder neuer.
+             Mit Homebrew (brew.sh) im Terminal:  brew install python@3.12 ffmpeg
+
+   Linux     Ubuntu/Debian:  sudo apt install python3 python3-venv ffmpeg zenity
+
+
+2. Starten
+
+   Den ZIP-Ordner zuerst ganz entpacken, nicht direkt aus dem ZIP starten.
+   Läuft schon ein älterer Reco Trainer, diesen vorher beenden.
+
+   Windows   Doppelklick auf „Start Windows.bat“.
+             Warnt Windows: „Weitere Informationen“ und dann „Trotzdem ausführen“.
+
+   Mac       Doppelklick auf „Start Mac.command“.
+             Blockiert macOS die Datei: Systemeinstellungen > Datenschutz & Sicherheit >
+             ganz unten „Dennoch öffnen“.
+
+   Linux     Im Terminal in diesem Ordner:  ./"Start Linux.sh"
+
+   Der Browser öffnet sich von selbst. Das schwarze Fenster offen lassen.
+
+
+3. Einrichten
+
+   Oben auf „Neue Oberfläche“ klicken, einen Projektordner wählen und Videos hinzufügen.
+   Danach einmal  Einstellungen > ML einrichten.  Das lädt einige Gigabyte und dauert
+   je nach Internet etwa 10 bis 30 Minuten. Es installiert alles für Training und Export.
+
+
+4. Was wird wann geladen?
+
+   ML einrichten               Training, Erkennung, alle Programmteile für den Export
+   Export „Zum Weitergeben“    beim ersten Mal die Modelle dafür, rund 900 MB
+   Gründlich labeln            beim ersten Mal SAM 3 und Qwen, mehrere GB.
+                               SAM 3 hat eine eigene Lizenz von Meta, die du bestätigst.
+
+
+5. Datensatz ohne persönliche Daten weitergeben
+
+   Werkzeuge > Datensatz exportieren > „Zum Weitergeben, ohne persönliche Daten“
+   Bitte sieh dir jedes Bild wirklich an. Logos und Banner übersieht das Programm manchmal,
+   die deckst du mit der Maus ab. Kein Programm kann völlige Anonymität garantieren.
+   Im Zweifel ein Bild weglassen, besonders wenn Kinder zu sehen sind.
+
+
+6. Wenn etwas nicht klappt
+
+   Werkzeuge > Logfile kopieren. Schick es mit einer kurzen Beschreibung zurück:
+   Was hast du angeklickt, was ist passiert, welches System hast du?
+   Schau vorher kurz hinein: Im Protokoll können Ordner- und Videonamen stehen.
