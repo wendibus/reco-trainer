@@ -20,6 +20,8 @@ import cv2
 import numpy as np
 
 VERSION = 2
+PLAYERS_VERSION = 3  # raise this one when only new players change: halls that are done stay
+NEAR = 0.35  # people taller than this share of the picture: FLUX changes them least, and they are the easiest to recognise
 GOAL_LIKENESS = 0.2
 SAME_PERSON = 20  # mean difference in colour levels, about what the same person gets from another light
 PEOPLE = ("player", "referee", "goalkeeper")
@@ -98,6 +100,15 @@ def player_prompt(sport: str, teams: list[str], referees: int) -> str:
             "Plain matte breathable mesh, no lettering or emblems. White socks and realistic athletic shoes. "
             f"{officials} "
             f"Preserve every pose, silhouette, body size, position, {'puck' if sport == 'hockey' else 'ball'} and camera framing exactly. No extra people. Do not add any {'puck' if sport == 'hockey' else 'ball'}: hands that are empty stay empty.")
+
+
+# Painted from scratch over a smoothed head, so nothing of the real face is left for FLUX to copy.
+HEAD_PROMPTS = [
+    "Photorealistic documentary sports photo. The head of the person in the middle is hidden by a smooth blur. Replace the blur with a sharp, natural, complete head of a fictional adult "
+    f"with {hair}, with ears, hair and, when seen from the side or the front, a distinct face. Same direction of view as the body, head in natural proportion to the shoulders, natural neck, "
+    "skin tone matching the arms. Keep the body, clothes and background unchanged. No blur."
+    for hair in ("short tight dark curls", "fair short hair", "a shaved head", "wavy brown hair", "dark cropped hair", "a dark blond ponytail")]
+HEAD_FROM = 0.15  # people taller than this share of the picture get one: painted with everything else, only their hair changed
 
 
 class Flux:
@@ -285,6 +296,51 @@ class SceneSwapper:
         result[top:bottom, left:right] = (edited * share + scene[top:bottom, left:right] * (1 - share)).clip(0, 255).astype(np.uint8)
         return result
 
+    def heads(self, image: Any, heads: list[tuple[float, float, float, float]], balls: list[Box], seed: int) -> Any:
+        """A new head for each of these (centre x, centre y, half width, half height), the small ones first."""
+        from privacy_clean import smear
+
+        height, width = image.shape[:2]
+        result = image.copy()
+        for number, (x, y, across, down) in enumerate(sorted(heads, key=lambda head: head[3])):
+            side = int(min(height, width, max(5 * down, 160)))
+            left, top = int(np.clip(x - side / 2, 0, width - side)), int(np.clip(y - side * 0.4, 0, height - side))
+            area = np.s_[top:top + side, left:left + side]
+            head = np.zeros((height, width), np.uint8)
+            cv2.ellipse(head, (int(x), int(y)), (max(2, int(across)), max(2, int(down))), 0, 0, 360, 255, -1)
+            before = result[area].copy()
+            smear(result, head, min(across, down) * 0.5)
+            hidden = result[area]
+            work = min(640, max(400, side // 16 * 16))  # larger takes much longer and shows nothing more
+            painted = cv2.resize(self.flux.edit(cv2.resize(hidden, (work, work), interpolation=cv2.INTER_CUBIC), HEAD_PROMPTS[(seed + number) % len(HEAD_PROMPTS)], self.folder, 4, 0, seed + number),
+                                 (side, side), interpolation=cv2.INTER_AREA)
+            wide = int(down * 0.35) | 1
+            share = cv2.GaussianBlur(cv2.dilate(head, np.ones((wide, wide), np.uint8))[area].astype(np.float32) / 255, (0, 0), max(2.0, down * 0.06))[..., None]
+            mixed = painted * share + hidden * (1 - share)
+            for bx, by, bw, bh in balls:
+                ball = np.zeros((side, side), np.uint8)
+                cv2.ellipse(ball, (int(bx + bw / 2) - left, int(by + bh / 2) - top), (max(1, round(bw / 2)), max(1, round(bh / 2))), 0, 0, 360, 1, -1)
+                mixed[ball > 0] = before[ball > 0]
+            result[area] = mixed.clip(0, 255).astype(np.uint8)
+        return result
+
+
+def large_heads(people: list[Box], heads: list[tuple[float, float, float, float]], height: int) -> tuple[list[tuple[float, float, float, float]], list[Box]]:
+    """(the heads of people large enough to be recognised, those people without a visible head)."""
+    chosen, without = [], []
+    for x, y, w, h in people:
+        if h <= HEAD_FROM * height:
+            continue
+        # Of a size that fits this person: somebody further away may stand in the same box.
+        own = [head for head in heads if x - 0.1 * w <= head[0] <= x + 1.1 * w and y - 0.1 * h <= head[1] <= y + 0.5 * h and 0.05 * h < head[3] < 0.35 * h]
+        if not own:
+            without.append((x, y, w, h))
+            continue
+        head = min(own, key=lambda head: (head[1] - y) / h + abs(head[0] - x - w / 2) / w)
+        if all(np.hypot(head[0] - other[0], head[1] - other[1]) > 0.5 * max(head[3], other[3]) for other in chosen):
+            chosen.append(head)
+    return chosen, without
+
 
 def wrong_shirts(image: Any, annotations: list[dict[str, Any]]) -> list[Box]:
     """Players dressed as referees, or the other way round: they no longer fit their label."""
@@ -313,6 +369,7 @@ def doubts(original: Any, result: Any, annotations: list[dict[str, Any]], found:
             if body.sum() and (np.abs(before - after).mean(axis=2) * body).sum() / body.sum() < SAME_PERSON:
                 places.append(own)
         places += wrong_shirts(result, annotations)
+        places += [own for own in people if own[3] > NEAR * original.shape[0]]
     places += [person for person in found if not any(overlap(person, own)[1] >= 0.5 for own in people)]
     if hall:
         for item in annotations:

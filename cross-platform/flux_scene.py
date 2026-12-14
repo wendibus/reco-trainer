@@ -27,8 +27,6 @@ def working_size(width: int, height: int) -> tuple[int, int]:
 
 class Editor:
     def __init__(self, prompts: list[str], models: str = "") -> None:
-        import gc
-
         import torch
         from diffusers import Flux2KleinPipeline
         from huggingface_hub import snapshot_download
@@ -36,15 +34,22 @@ class Editor:
         self.torch = torch
         self.device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
         folder = snapshot_download(MODEL, revision=REVISION, allow_patterns=FILES, cache_dir=models or None)
-        free = lambda: (gc.collect(), torch.cuda.empty_cache() if self.device == "cuda" else torch.mps.empty_cache() if self.device == "mps" else None)  # noqa: E731
         # The texts first and alone: their model is as large as the one that paints.
         reader = Flux2KleinPipeline.from_pretrained(folder, transformer=None, vae=None, torch_dtype=torch.bfloat16).to(self.device)
         with torch.inference_mode():
             self.texts = [reader.encode_prompt(prompt=prompt, device=self.device)[0] for prompt in prompts]
         del reader
-        free()
+        self.free()
         self.pipe = Flux2KleinPipeline.from_pretrained(folder, text_encoder=None, tokenizer=None, torch_dtype=torch.bfloat16).to(self.device)
         self.pipe.set_progress_bar_config(disable=True)
+
+    def free(self) -> None:
+        """Give back what is no longer needed. Without it the Mac kept 42 GB for a 16 GB model and filled the disk."""
+        import gc
+
+        gc.collect()
+        if self.device in ("cuda", "mps"):
+            getattr(self.torch, self.device).empty_cache()
 
     def edit(self, source: str, target: str, prompt: int, steps: int, start: int, seed: int) -> None:
         """`start` steps are skipped: then the old picture shows through, and poses and places stay."""
@@ -71,6 +76,8 @@ class Editor:
             result = pipe(image=image, prompt_embeds=self.texts[prompt], width=width, height=height, num_inference_steps=steps, sigmas=sigmas.tolist(),
                           guidance_scale=1.0, latents=latents, generator=generator).images[0]
         result.resize(whole, Image.LANCZOS).save(target)
+        latents = None
+        self.free()
 
 
 def serve() -> None:

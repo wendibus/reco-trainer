@@ -2885,7 +2885,7 @@ def share_version(swap: dict[str, bool], players: bool = False) -> Any:
     import scene_swap
 
     scene = swap["hall"] or swap["court"]
-    return [privacy_clean.VERSION, scene_swap.VERSION, swap["hall"], swap["court"], players] if scene or players else privacy_clean.VERSION
+    return [privacy_clean.VERSION, scene_swap.VERSION, swap["hall"], swap["court"], scene_swap.PLAYERS_VERSION if players else False] if scene or players else privacy_clean.VERSION
 
 
 def share_key(project_root: Path, frame: dict[str, Any], draft: dict[str, Any]) -> str:
@@ -2979,7 +2979,7 @@ def share_clean(args: argparse.Namespace) -> None:
                     for video in {str(frame.get("videoID") or "") for frame in todo} & set(adults):
                         colours = [colour for frame in todo if str(frame.get("videoID") or "") == video for colour in scene_swap.shirt_colours(*picture_of(frame))]
                         prompts.update({(video, count): scene_swap.player_prompt(sport, scene_swap.team_names(colours), count) for count in range(4)})
-                    flux = scene_swap.Flux(args.flux_python, args.flux_folder, [*looks, *dict.fromkeys(prompts.values())])
+                    flux = scene_swap.Flux(args.flux_python, args.flux_folder, [*looks, *dict.fromkeys(prompts.values()), *(scene_swap.HEAD_PROMPTS if prompts else [])])
                     swapper = scene_swap.load(detect_device(), flux, halls)
             except (ImportError, AttributeError) as error:
                 raise SystemExit(localized(args.language, "Dafür muss die ML-Umgebung erneuert werden. Bitte einmal „ML einrichten“ wählen.", "The ML environment has to be renewed for this. Please choose “Set up ML” once.")) from error
@@ -3013,7 +3013,7 @@ def share_clean(args: argparse.Namespace) -> None:
                         cv2.imwrite(str(path), hall)
                 field = field_geometry.geometry_for(project, field_geometry.video_key(frame)) or {}
                 outlines = [] if swap["hall"] and swap["court"] else scene_swap.find_floor(empty.get(video) or project_root / str(frame["relativePath"])) + ([field["corners"]] if len(field.get("corners") or []) > 2 else [])
-                result, still = swapper.stage(image, image if replaced else result, plain, hall, scaled, outlines, swap)
+                result, still = swapper.stage(image, result, plain, hall, scaled, outlines, swap)
                 part = lambda x, y, w, h: still[int(max(0, y)):int(y + h) + 1, int(max(0, x)):int(x + w) + 1]  # noqa: E731
                 look = [area for area in look if part(*area).size and float(part(*area).mean()) > 0.2]
             if replaced:
@@ -3028,6 +3028,9 @@ def share_clean(args: argparse.Namespace) -> None:
                         break
                 own = [tuple(float(a[key]) for key in ("x", "y", "width", "height")) for a in scaled if a.get("category") == "ball"]
                 around = [tuple(float(a[key]) for key in ("x", "y", "width", "height")) for a in scaled if a.get("category") in scene_swap.PEOPLE]
+                heads, headless = scene_swap.large_heads(around, cleaner.find_bodies(image, around)[0], height)
+                result = swapper.heads(result, heads, own, seed)
+                look = [*look, *headless]
                 for _ in range(2 if sport != "hockey" else 0):  # FLUX likes to give players a ball: one without a box would teach a detector nonsense
                     invented = [ball for ball in cleaner.find_balls(result, around) if all(privacy_clean.overlap(ball, other)[1] < 0.3 for other in own)]
                     result = cleaner.without(result, [dict(zip(("x", "y", "width", "height"), ball)) for ball in invented])
@@ -3220,7 +3223,8 @@ def export_dataset(args: argparse.Namespace) -> None:
             + ("YOLO (Ultralytics): yolo/data.yaml, images/<split>, labels/<split>\n" if "yolo" in formats else "")
             + ("COCO (Roboflow / RF-DETR): coco/<train|valid|test>/_annotations.coco.json\n" if "coco" in formats else "")
             + ("Heads, shirts and writing are smoothed and people without a label are removed; every image was checked by a person.\n"
-               + (f"Generated with FLUX.2 klein, not real: {', '.join(replaced)}.\n" + ("The invented players were painted over real ones: a likeness cannot be ruled out.\n" if "players" in replaced else "") if replaced else "") +
+               + (f"Generated with FLUX.2 klein, not real: {', '.join(replaced)}.\n" + ("The invented players were painted over real ones: a likeness cannot be ruled out.\n" if "players" in replaced else "")
+                  + "Do not train with these images alone: a model that had seen nothing else took sports bags for the ball in real videos. Add real images.\n" if replaced else "") +
                "Method and models (with licenses): metadata.json\n"
                "Tip: choose the confidence threshold of your model with some unchanged images of your own. Set on these cleaned images it comes out far too low.\n" if anonymized else ""),
             encoding="utf-8",

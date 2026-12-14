@@ -233,7 +233,8 @@ class Cleaner:
         return result
 
     def clean(self, image: Any, annotations: list[dict[str, Any]], bodies: bool = True) -> tuple[Any, dict[str, Any]]:
-        """(clean picture, report). Without `bodies` people with a box stay as they are: they are going to be replaced. `annotations` are in this picture's pixels and are only read.
+        """(clean picture, report). Without `bodies` heads stay as they are, because the people are going to be replaced. Shirts and writing never
+        stay: FLUX copied the name of a club and real numbers from them. `annotations` are in this picture's pixels and are only read.
         `look` in the report names places (shares of the picture) that a person should look at."""
         import cv2
         import numpy as np
@@ -253,8 +254,7 @@ class Cleaner:
         heads += [(x + w / 2, y + h / 2, w * 0.85, h * 0.85) for x, y, w, h, _score in self.faces.detect_faces(image)]
         writing = self.find_writing(image)
         if not bodies:
-            heads, shirts = [], []
-            writing = [region for region in writing if not any(x <= region.x + region.width / 2 <= x + w and y <= region.y + region.height / 2 <= y + h for x, y, w, h in labelled)]
+            heads = []
 
         result = image.copy()
         covered = np.zeros((height, width), np.uint8)

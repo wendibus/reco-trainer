@@ -96,6 +96,12 @@ class CleanerTests(unittest.TestCase):
         self.assertFalse(np.array_equal(result[64:66, 120:122], image[64:66, 120:122]))  # the corner of its box may show a face
         self.assertTrue(np.array_equal(result[215:235, 110:150], image[215:235, 110:150]))  # legs
 
+    def test_flux_never_sees_a_number_or_a_name(self):
+        image = noise()
+        result, _report = privacy_clean.Cleaner(None, None, None, People(), Pose()).clean(image, [PLAYER, BALL], bodies=False)
+        self.assertLess(float(result[120:150, 115:145].astype(float).std()), 30)  # number on the shirt
+        self.assertTrue(np.array_equal(result[66:84, 112:118], image[66:84, 112:118]))  # the head: somebody else gets painted there
+
     def test_the_hidden_area_takes_no_colour_from_outside(self):
         image = np.zeros((100, 100, 3), np.uint8)
         image[:, 50:] = 255
@@ -129,6 +135,21 @@ class Flux:
 
 @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
 class SceneTests(unittest.TestCase):
+    def test_a_near_head_is_painted_without_seeing_the_real_one(self):
+        import scene_swap
+        near, far = (100.0, 60.0, 60.0, 180.0), (300.0, 100.0, 12.0, 30.0)
+        heads, without = scene_swap.large_heads([near, far, (200.0, 20.0, 50.0, 150.0)], [(130.0, 78.0, 14.0, 18.0), (306.0, 103.0, 2.0, 3.0), (140.0, 90.0, 3.0, 4.0)], 400)
+        self.assertEqual((heads, without), ([(130.0, 78.0, 14.0, 18.0)], [(200.0, 20.0, 50.0, 150.0)]))  # too small to recognise; hidden, so somebody looks
+        image, flux = np.random.default_rng(3).integers(0, 255, (400, 600, 3), np.uint8), Flux()
+        result = scene_swap.SceneSwapper(None, flux, Path(".")).heads(image, heads, [(138.0, 80.0, 10.0, 10.0)], 5)
+        seen, prompt, steps, start = flux.calls[0]
+        self.assertTrue("head" in prompt and (steps, start) == (4, 0))
+        middle, size = seen.shape[0] // 2, seen.shape[0]
+        self.assertLess(float(seen[int(size * 0.36):int(size * 0.44), middle - 10:middle + 10].std()), 30)  # only a blur where the head was
+        self.assertEqual(set(result[72:76, 128:132].ravel()), {200})
+        self.assertTrue(np.array_equal(result[84:86, 142:144], image[84:86, 142:144]))  # the ball
+        self.assertTrue(np.array_equal(result[200:, :], image[200:, :]))
+
     PEOPLE = [{"category": "player", "x": x, "y": y - h, "width": h * 0.4, "height": h} for x, y, h in ((60, 160, 40), (200, 200, 60), (120, 240, 80), (300, 260, 90))]
     BALL = {"category": "ball", "x": 350.0, "y": 20.0, "width": 16.0, "height": 16.0}
     HOOP = {"category": "hoop", "x": 20.0, "y": 20.0, "width": 20.0, "height": 14.0}
@@ -254,7 +275,7 @@ class DraftTests(unittest.TestCase):
     def clean(self, hall=False, court=False, players=False, adults="[]"):
         cleaner = types.SimpleNamespace(clean=mock.Mock(side_effect=lambda image, boxes, bodies=True: (image // 2 if bodies else image, {"look": []})),
                                         find_people=lambda _image: [(100.0, 60.0, 60.0, 180.0)], find_balls=lambda _image, _people: [(120.0, 64.0, 18.0, 18.0), (140.0, 200.0, 9.0, 9.0)],
-                                        without=mock.Mock(side_effect=lambda image, _boxes: image))
+                                        without=mock.Mock(side_effect=lambda image, _boxes: image), find_bodies=lambda _image, _people: ([], []))
         with mock.patch.object(privacy_clean, "load", lambda *_args: cleaner):
             return self.run_command(ml_worker.share_clean, hall=hall, court=court, players=players, adults=adults, flux_python="python", flux_folder=""), cleaner.clean.call_count
 

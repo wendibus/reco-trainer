@@ -225,8 +225,14 @@ def share_prepare_job(payload: dict) -> None:
             options += ["--adults", json.dumps(adults), "--flux-python", str(ensure_flux(root)), "--flux-folder", str(flux_folder(root))]
             STATE.update(message=localized("FLUX gestaltet die Bilder neu …", "FLUX is repainting the images …", "FLUX está rediseñando las imágenes …", "FLUX refait les images …") if flux_model_there(root) else localized(
                 "FLUX wird geladen (einmalig 16 GB), danach werden die Bilder neu gestaltet …", "Downloading FLUX (once, 16 GB), then the images are repainted …", "Descargando FLUX (una vez, 16 GB); después se rediseñan las imágenes …", "Téléchargement de FLUX (une fois, 16 Go), puis les images sont refaites …"))
+
+        def show(done: int, total: int) -> None:
+            STATE.update(progress=min(0.99, done / max(total, 1)))
+            if options and done < total:  # the model is loaded by now
+                STATE.update(message=localized(f"FLUX gestaltet Bild {done + 1} von {total} …", f"FLUX is repainting image {done + 1} of {total} …", f"FLUX está rediseñando la imagen {done + 1} de {total} …", f"FLUX refait l’image {done + 1} sur {total} …"))
+
         summary = run_json([str(python), str(find_ml_worker()), "share-clean", "--project", str(root), "--language", STATE.language, *options],
-                           on_progress=lambda done, total: STATE.update(progress=min(0.99, done / max(total, 1))))
+                           on_progress=show)
         raise_if_cancelled()
         count, look = int(summary["images"]), int(summary["look"])
         STATE.update(operation="ready", busy=False, progress=1.0, detail=None, message=localized(
