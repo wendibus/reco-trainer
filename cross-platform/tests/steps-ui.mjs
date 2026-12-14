@@ -22,7 +22,7 @@ try {
   const state = { connected: true, selectedFolder: '/synthetic', folderName: 'Test', sport: 'basketball', operation: 'ready', progress: 0, message: '', busy: false, error: null, log: '', mlReady: true, projectRoot: '/synthetic',
     frames: [frame('one', [box('sure', 'player', 0.9), box('low', 'player', 0.3)]), frame('two', [box('lower', 'ball', 0.2)])], modelLibrary: { packages: [], activePackageID: null } };
   const second = { ...frame('three', [box('b3', 'ball', 0.9)]), videoID: 'second', videoName: 'b.mp4' };
-  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const hardCases = []; const share = { items: [], videoAreas: {} }; const reco = { files: {}, duration: 5400, offset: 0, field: false, result: null, ball: true }; let clearView = false; const more = [];
+  let started = null; let imported = null; let added = null; let picked = null; const opened = []; const roles = []; const removed = []; const calls = []; const hardCases = []; const share = { items: [], videoAreas: {}, indoor: true, flux: 'download', videos: [{ id: 'vid', name: 'a.mp4' }, { id: 'youth', name: 'youth.mp4' }] }; const reco = { files: {}, duration: 5400, offset: 0, field: false, result: null, ball: true }; let clearView = false; const more = [];
   await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/frame') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"/>' });
@@ -255,13 +255,22 @@ try {
 
   // Sharing a dataset: prepare, look at every image, cover something, create it from the approved ones.
   calls.length = 0; await tool('Export dataset'); await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await page.getByRole('switch', { name: /New hall/ }).check();
   await page.getByRole('button', { name: 'Prepare images' }).click();
   for (let i = 0; i < 20 && !calls.length; i += 1) await page.waitForTimeout(100);
-  assert.equal(calls[0][0], '/api/share/prepare');
+  assert.deepEqual([calls[0][0], calls[0][1].hall, calls[0][1].court, calls[0][1].players], ['/api/share/prepare', true, false, false]);
+  // New players need a person to say which videos show only adults.
+  await page.getByRole('switch', { name: /New players/ }).check(); assert(await page.getByRole('button', { name: 'Prepare images' }).isDisabled());
+  await page.getByRole('checkbox', { name: 'a.mp4' }).check(); await page.getByText(/about 16 GB/).waitFor(); await page.getByRole('button', { name: 'Prepare images' }).click();
+  for (let i = 0; i < 20 && calls.length < 2; i += 1) await page.waitForTimeout(100);
+  assert.deepEqual([calls[1][1].players, calls[1][1].adults], [true, ['vid']]);
+  share.swap = { hall: true, court: false, players: false };
   const shared = (id, look) => ({ id, key: id, video: 'vid', videoName: 'a.mp4', width: 800, height: 400, look, areas: [], answer: null });
   share.items.push(shared('plain', []), shared('odd', [[.4, .4, .1, .1]]));
   await page.reload(); await tool('Export dataset'); await page.getByRole('button', { name: 'Continue', exact: true }).click(); calls.length = 0;
   await page.getByText(/please look closely/).waitFor(); // the one with a place to look at comes first
+  await page.getByRole('button', { name: 'Original', exact: true }).click(); assert.match(await page.locator('.share .hard-picture image').getAttribute('href'), /api\/frame\?id=odd/);
+  await page.getByRole('button', { name: 'Result', exact: true }).click(); assert.match(await page.locator('.share .hard-picture image').getAttribute('href'), /share\/image\?id=odd/);
   await page.getByRole('button', { name: 'In the whole video' }).click();
   const shot = await page.locator('.share .hard-picture').boundingBox();
   await page.mouse.move(shot.x + shot.width * .3, shot.y + shot.height * .5); await page.mouse.down(); await page.mouse.move(shot.x + shot.width * .5, shot.y + shot.height * .6, { steps: 3 }); await page.mouse.up();
@@ -271,6 +280,10 @@ try {
   await page.keyboard.press('0'); await page.getByRole('heading', { name: 'All images checked' }).waitFor();
   assert.equal(calls[0][1].scope, 'video'); assert.equal(calls[0][1].areas.length, 1);
   assert.deepEqual(calls.slice(1).map(([, data]) => [data.id, data.answer]), [['odd', 'good'], ['plain', 'out']]);
+  // Another setting needs new pictures first; back again and the approved ones can go.
+  await page.getByRole('switch', { name: /New court/ }).check(); await page.getByRole('button', { name: 'Prepare with the new setting' }).waitFor();
+  assert(await page.getByRole('button', { name: 'Create dataset with 1 image' }).isDisabled());
+  await page.getByRole('switch', { name: /New court/ }).uncheck();
   await page.getByRole('button', { name: 'Create dataset with 1 image' }).click();
   for (let i = 0; i < 20 && calls.length < 4; i += 1) await page.waitForTimeout(100);
   assert.deepEqual([calls[3][0], calls[3][1].anonymize], ['/api/export-dataset', true]);

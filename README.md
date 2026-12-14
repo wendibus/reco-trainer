@@ -110,7 +110,7 @@ python3 ml_worker.py import-labels --project "/path/to/videos/.reco-training" --
 
 - **Formats:** YOLO (Ultralytics: `data.yaml`, `images/<train|val|test>`, `labels/...`) and/or COCO (Roboflow / RF-DETR: `<train|valid|test>/_annotations.coco.json`). The split is made per video, as for training, so frames of one video never end up in both training and test.
 - **Neutral file names** (`frame-<id>.jpg`): no video names, source paths or project data. `metadata.json` records the Reco Trainer version, classes, split sizes, the anonymization method and every model used with its license. Optionally a ZIP file is created.
-- **For sharing, without personal data** (needs "Set up ML"): works on copies. Heads (found by body pose, also from behind), shirts with number and name, and writing are smoothed until only colour and shape are left; people without a box are removed. Labels stay unchanged. **You look at every image** and can cover logos by hand; only approved images are exported.
+- **For sharing, without personal data** (needs "Set up ML"): works on copies. Heads (found by body pose, also from behind), shirts with number and name, and writing are smoothed until only colour and shape are left; people without a box are removed. Labels stay unchanged. **You look at every image** and can cover logos by hand; only approved images are exported. On request FLUX.2 klein paints a new **hall**, a new **court** and, in videos of adults, new **players**.
 - After cleaning, faces and people are searched again. Images where something still stands out come first in the review, with the place outlined.
 - **Anonymized training images:** in the training options, a share of the training images (10, 25 or 50 %) can be trained with blurred heads, so a model also handles anonymized images. The original frames are never changed.
 
@@ -170,6 +170,8 @@ A second optional exception, also only after you agree in the dialog: **Labeling
 | RF-DETR Nano / Small / Medium / Large (COCO) | training base, labeling, finding people for anonymization | Apache-2.0 |
 | YuNet face detector (OpenCV Zoo) | anonymization | MIT |
 | RF-DETR Keypoint (COCO) | finding heads for anonymization | Apache-2.0 |
+| RF-DETR Seg Medium (COCO) | cutting out players when hall or court are replaced | Apache-2.0 |
+| FLUX.2 klein 4B | new hall, court and players in shared datasets | Apache-2.0 |
 | PP-OCRv3 text detector (OpenCV Zoo) | hiding text (optional) | Apache-2.0 |
 | SAM 2.1 Hiera Small / Base+ | refining boxes (optional), Augmentation Studio masks | Apache-2.0 |
 | LaMa (ONNX by Carve) | empty-hall plates in the Augmentation Studio | Apache-2.0 |

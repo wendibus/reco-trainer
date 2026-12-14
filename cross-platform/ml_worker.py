@@ -2879,48 +2879,181 @@ def exportable_frames(document: dict[str, Any]) -> list[dict[str, Any]]:
 SHARE_MODELS = ("yunet-face", "ppocr-text-detector", "lama-inpainting", "rf-detr-medium", "rf-detr-keypoint")
 
 
+def share_version(swap: dict[str, bool], players: bool = False) -> Any:
+    """What a cleaned picture depends on besides itself: another version or another setting makes it out of date."""
+    import privacy_clean
+    import scene_swap
+
+    scene = swap["hall"] or swap["court"]
+    return [privacy_clean.VERSION, scene_swap.VERSION, swap["hall"], swap["court"], players] if scene or players else privacy_clean.VERSION
+
+
+def share_key(project_root: Path, frame: dict[str, Any], draft: dict[str, Any]) -> str:
+    import share_export
+
+    swap = share_export.swap_of(draft)
+    return share_export.picture_key(project_root, frame, share_version(swap, swap["players"] and str(frame.get("videoID") or "") in share_export.adults_of(draft)))
+
+
+def empty_halls(cleaner: Any, project_root: Path, project: dict[str, Any], frames: list[dict[str, Any]], folder: Path) -> dict[str, Path]:
+    """The hall without people for every video that has enough pictures from a camera that stands still."""
+    import cv2
+    import field_detect
+
+    halls: dict[str, Path] = {}
+    for video in dict.fromkeys(str(frame.get("videoID") or "") for frame in frames):
+        own = [frame for frame in frames if str(frame.get("videoID") or "") == video]
+        size = max({(frame.get("width"), frame.get("height")) for frame in own}, key=[(frame.get("width"), frame.get("height")) for frame in own].count)
+        own = [frame for frame in own if (frame.get("width"), frame.get("height")) == size and not (frame.get("mlLabeling") or {}).get("crop") and (project_root / str(frame["relativePath"])).is_file()]
+        if video.startswith("import-") or len(own) < 5 or not all(size):
+            continue
+        count, (width, height) = min(25, len(own)), size
+        moments = [{"path": str(project_root / str(frame["relativePath"])), "boxes": [
+            [a["x"] / width, a["y"] / height, (a["x"] + a["width"]) / width, (a["y"] + a["height"]) / height] for a in frame.get("annotations", []) if a.get("category") not in {"hoop", "goal", "goalpost"}]}
+            for frame in (own[int((index + 0.5) * len(own) / count)] for index in range(count))]
+        target = folder / f"empty-{hashlib.sha256(json.dumps([video, moments]).encode()).hexdigest()[:16]}.png"
+        if not target.is_file():
+            if not field_detect.clear_view(moments, target):
+                continue
+            cv2.imwrite(str(target), cleaner.clean(cv2.imread(str(target)), [])[0])
+        halls[video] = target
+    return halls
+
+
 def share_clean(args: argparse.Namespace) -> None:
     """Clean every checked picture for sharing. Finished ones are kept, also after a cancel."""
     import cv2
+    import field_geometry
     import privacy_clean
+    import scene_swap
     import share_export
 
     project_root = Path(args.project).resolve()
-    frames = [frame for frame in exportable_frames(require_project(project_root, args.language)) if (project_root / str(frame.get("relativePath"))).is_file()]
+    project = require_project(project_root, args.language)
+    sport = str(project.get("sport") or "")
+    frames = [frame for frame in exportable_frames(project) if (project_root / str(frame.get("relativePath"))).is_file()]
     if not frames:
         raise SystemExit(localized(args.language, "Keine geprüften Bilder zum Exportieren.", "No reviewed images to export."))
     pictures = share_export.folder_of(project_root) / "pictures"
+    halls = share_export.folder_of(project_root) / "halls"
     pictures.mkdir(parents=True, exist_ok=True)
     draft = share_export.load_draft(project_root)
+    indoor = sport in scene_swap.INDOOR
+    swap = {"hall": args.hall and indoor, "court": args.court and indoor, "players": bool(args.players)}
+    adults = [str(video) for video in json.loads(args.adults)] if args.players else []
+    if swap != share_export.swap_of(draft):  # what was covered by hand belongs to the other hall
+        draft = {**draft, "videoAreas": {}, "items": [{**item, "areas": []} for item in draft["items"]]}
+    draft.update(swap=swap, adults=adults)
+    scene = swap["hall"] or swap["court"]
     before = {item["id"]: item for item in draft["items"]}
-    names = {str(frame["id"]): share_export.picture_key(project_root, frame, privacy_clean.VERSION) for frame in frames}
+    names = {str(frame["id"]): share_key(project_root, frame, draft) for frame in frames}
     keep = lambda item: names.get(item["id"]) == item["key"] and (pictures / item["file"]).is_file()  # noqa: E731
     items = {key: item for key, item in before.items() if keep(item)}
     todo = [frame for frame in frames if str(frame["id"]) not in items]
-    cleaner = None
-    for done, frame in enumerate(todo):
-        print(f"RECO_PROGRESS {done} {len(todo)}", file=sys.stderr, flush=True)
-        if cleaner is None:
-            try:
-                cleaner = privacy_clean.load(project_root, download_registry_model, args.language, detect_device())
-            except (ImportError, AttributeError) as error:
-                raise SystemExit(localized(args.language, "Dafür muss die ML-Umgebung erneuert werden. Bitte einmal „ML einrichten“ wählen.", "The ML environment has to be renewed for this. Please choose “Set up ML” once.")) from error
+    if scene or adults:
+        if todo and not args.flux_python:
+            raise SystemExit("FLUX is missing")
+        halls.mkdir(parents=True, exist_ok=True)
+
+    def picture_of(frame: dict[str, Any]) -> tuple[Any, list[dict[str, Any]]]:
         image = cv2.imread(str(project_root / str(frame["relativePath"])))
         if image is None:
-            continue
-        height, width = image.shape[:2]
-        sx, sy = width / max(float(frame.get("width") or width), 1.0), height / max(float(frame.get("height") or height), 1.0)
-        scaled = [{**a, "x": a["x"] * sx, "y": a["y"] * sy, "width": a["width"] * sx, "height": a["height"] * sy} for a in frame.get("annotations", [])]
-        result, report = cleaner.clean(image, scaled)
-        identity = str(frame["id"])
-        file = names[identity] + ".jpg"
-        ok, encoded = cv2.imencode(".jpg", result, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
-        if not ok:
-            continue
-        (pictures / file).write_bytes(encoded.tobytes())
-        items[identity] = {"id": identity, "video": str(frame.get("videoID") or ""), "key": names[identity], "file": file, "width": width, "height": height, "look": report["look"], "answer": None, "areas": (before.get(identity) or {}).get("areas") or []}
-        if done % 10 == 9:
-            share_export.save_draft(project_root, {**draft, "items": list(items.values())})
+            return None, []
+        sx, sy = image.shape[1] / max(float(frame.get("width") or image.shape[1]), 1.0), image.shape[0] / max(float(frame.get("height") or image.shape[0]), 1.0)
+        return image, [{**a, "x": a["x"] * sx, "y": a["y"] * sy, "width": a["width"] * sx, "height": a["height"] * sy} for a in frame.get("annotations", [])]
+
+    cleaner = swapper = flux = None
+    empty: dict[str, Path] = {}
+    prompts: dict[tuple[str, int], str] = {}
+    referees = lambda boxes: min(3, sum(a.get("category") == "referee" for a in boxes))  # noqa: E731
+    used: set[str] = set()
+    looks = [scene_swap.hall_prompt(sport, look, swap["hall"], swap["court"]) for look in range(len(scene_swap.LOOKS))] if scene else []
+    try:
+        if todo:
+            print(f"RECO_PROGRESS 0 {len(todo)}", file=sys.stderr, flush=True)
+            try:
+                cleaner = privacy_clean.load(project_root, download_registry_model, args.language, detect_device())
+                if scene or adults:
+                    if scene:
+                        empty = empty_halls(cleaner, project_root, project, frames, halls)
+                    for video in {str(frame.get("videoID") or "") for frame in todo} & set(adults):
+                        colours = [colour for frame in todo if str(frame.get("videoID") or "") == video for colour in scene_swap.shirt_colours(*picture_of(frame))]
+                        prompts.update({(video, count): scene_swap.player_prompt(sport, scene_swap.team_names(colours), count) for count in range(4)})
+                    flux = scene_swap.Flux(args.flux_python, args.flux_folder, [*looks, *dict.fromkeys(prompts.values())])
+                    swapper = scene_swap.load(detect_device(), flux, halls)
+            except (ImportError, AttributeError) as error:
+                raise SystemExit(localized(args.language, "Dafür muss die ML-Umgebung erneuert werden. Bitte einmal „ML einrichten“ wählen.", "The ML environment has to be renewed for this. Please choose “Set up ML” once.")) from error
+        for done, frame in enumerate(todo):
+            print(f"RECO_PROGRESS {done} {len(todo)}", file=sys.stderr, flush=True)
+            image, scaled = picture_of(frame)
+            if image is None:
+                continue
+            height, width = image.shape[:2]
+            identity, video = str(frame["id"]), str(frame.get("videoID") or "")
+            seed, replaced = int(names[identity][:8], 16), video in adults
+            result, report = cleaner.clean(image, scaled, bodies=not replaced)
+            look = [(x * width, y * height, w * width, h * height) for x, y, w, h in report["look"]]
+            if replaced:  # what was found in the faces and shirts of people who are going to be replaced
+                look = [area for area in look if not any(privacy_clean.overlap(area, tuple(float(a[key]) for key in ("x", "y", "width", "height")))[1] > 0.5 for a in scaled if a.get("category") in scene_swap.PEOPLE)]
+            if scene:
+                if video in empty:  # a few halls per video, shared by its pictures
+                    own = sum(str(other.get("videoID") or "") == video for other in frames)
+                    plain, number = cv2.imread(str(empty[video])), seed % min(6, max(1, -(-own // 6)))
+                    hall_seed = int(hashlib.sha256(f"{empty[video].stem}{number}".encode()).hexdigest()[:8], 16)
+                    name = f"{empty[video].stem[6:]}-{number}-{scene_swap.VERSION}{int(swap['hall'])}{int(swap['court'])}.png"
+                    used.update((name, empty[video].name))
+                else:  # the camera moves, or there are too few pictures: every one gets its own
+                    plain, hall_seed, name = cleaner.without(result, [a for a in scaled if a.get("category") in scene_swap.PEOPLE + ("ball", "puck")]), seed, ""
+                path = halls / name
+                if name and path.is_file():
+                    hall = cv2.imread(str(path))
+                else:
+                    hall = swapper.hall(plain, looks[(hall_seed if not name else int(empty[video].stem[6:14], 16) + number) % len(looks)], hall_seed)
+                    if name:
+                        cv2.imwrite(str(path), hall)
+                field = field_geometry.geometry_for(project, field_geometry.video_key(frame)) or {}
+                outlines = [] if swap["hall"] and swap["court"] else scene_swap.find_floor(empty.get(video) or project_root / str(frame["relativePath"])) + ([field["corners"]] if len(field.get("corners") or []) > 2 else [])
+                result, still = swapper.stage(image, image if replaced else result, plain, hall, scaled, outlines, swap)
+                part = lambda x, y, w, h: still[int(max(0, y)):int(y + h) + 1, int(max(0, x)):int(x + w) + 1]  # noqa: E731
+                look = [area for area in look if part(*area).size and float(part(*area).mean()) > 0.2]
+            if replaced:
+                bodies = swapper.cutout(image, scaled, goals=False)
+                staged, wrong = result, None
+                for attempt in range(2):  # once more when somebody came out in the wrong shirt
+                    tried = swapper.players(staged, scaled, prompts[video, referees(scaled)], seed + attempt)
+                    count = len(scene_swap.wrong_shirts(tried, scaled))
+                    if wrong is None or count < wrong:
+                        result, wrong = tried, count
+                    if not wrong:
+                        break
+                own = [tuple(float(a[key]) for key in ("x", "y", "width", "height")) for a in scaled if a.get("category") == "ball"]
+                around = [tuple(float(a[key]) for key in ("x", "y", "width", "height")) for a in scaled if a.get("category") in scene_swap.PEOPLE]
+                for _ in range(2 if sport != "hockey" else 0):  # FLUX likes to give players a ball: one without a box would teach a detector nonsense
+                    invented = [ball for ball in cleaner.find_balls(result, around) if all(privacy_clean.overlap(ball, other)[1] < 0.3 for other in own)]
+                    result = cleaner.without(result, [dict(zip(("x", "y", "width", "height"), ball)) for ball in invented])
+                    look = [*look, *invented]
+            if scene or replaced:
+                look = [*look, *scene_swap.doubts(image, result, scaled, cleaner.find_people(result), bodies if replaced else None, swap["hall"])]
+            look = [*look, *scene_swap.odd_balls(scaled, height)]
+            file = names[identity] + ".jpg"
+            ok, encoded = cv2.imencode(".jpg", result, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            if not ok:
+                continue
+            (pictures / file).write_bytes(encoded.tobytes())
+            items[identity] = {"id": identity, "video": video, "key": names[identity], "file": file, "width": width, "height": height, "replaced": replaced,
+                               "look": [[round(x / width, 4), round(y / height, 4), round(w / width, 4), round(h / height, 4)] for x, y, w, h in look],
+                               "answer": None, "areas": (before.get(identity) or {}).get("areas") or []}
+            if done % 10 == 9 or scene or replaced:
+                share_export.save_draft(project_root, {**draft, "items": list(items.values())})
+    except RuntimeError as error:
+        raise SystemExit(localized(args.language, f"FLUX konnte die Bilder nicht bearbeiten: {error}", f"FLUX could not edit the images: {error}")) from error
+    finally:
+        if flux is not None:
+            flux.close()
+    if todo and scene:
+        for path in halls.glob("*.png"):
+            if path.name not in used:
+                path.unlink(missing_ok=True)
     order = {str(frame["id"]): index for index, frame in enumerate(frames)}
     draft["items"] = sorted(items.values(), key=lambda item: order[item["id"]])
     share_export.save_draft(project_root, draft)
@@ -2951,7 +3084,7 @@ def export_dataset(args: argparse.Namespace) -> None:
         by_id = {str(frame["id"]): frame for frame in frames}
         # Only what a person called good, and only while picture and boxes are still the ones they saw.
         approved = {item["id"]: item for item in draft["items"] if item.get("answer") == "good" and item["id"] in by_id and (pictures / item["file"]).is_file()
-                    and item["key"] == share_export.picture_key(project_root, by_id[item["id"]], privacy_clean.VERSION)}
+                    and item["key"] == share_key(project_root, by_id[item["id"]], draft)}
         left_out = len(frames) - len(approved)
         frames = [frame for frame in frames if str(frame["id"]) in approved]
         if not frames:
@@ -2975,7 +3108,9 @@ def export_dataset(args: argparse.Namespace) -> None:
     steps = ["write"] + (["zip"] if args.zip else [])
     step = lambda key, label: stage(steps.index(key) + 1, len(steps), label)  # noqa: E731
 
-    used_models = [registry_model(key) for key in SHARE_MODELS] if anonymized else []
+    swap = share_export.swap_of(draft) if anonymized else {}
+    replaced = [part for part in ("hall", "court") if swap.get(part)] + (["players"] if any(item.get("replaced") for item in approved.values()) else [])
+    used_models = [registry_model(key) for key in SHARE_MODELS + (("rf-detr-seg-medium", "flux-2-klein-4b") if replaced else ())] if anonymized else []
     try:
         partial.mkdir(parents=True, exist_ok=False)
         step("write", localized(args.language, "Bilder und Labels schreiben", "Write images and labels"))
@@ -3070,7 +3205,8 @@ def export_dataset(args: argparse.Namespace) -> None:
             "splitMethod": "per video (frames of one video never share a split)",
             "anonymization": {
                 "enabled": anonymized,
-                "method": "heads, shirts and writing smoothed; people without a label removed and filled in" if anonymized else None,
+                "method": "heads, shirts and writing smoothed; people without a label removed and filled in" + ("; replaced by generated ones: " + ", ".join(replaced) if replaced else "") if anonymized else None,
+                "replaced": replaced,
                 "checkedByAPerson": anonymized,
                 "note": "Labels are unchanged. Every image was looked at by a person before the export." if anonymized else None,
             },
@@ -3083,7 +3219,9 @@ def export_dataset(args: argparse.Namespace) -> None:
             f"Classes: {', '.join(categories)}\n"
             + ("YOLO (Ultralytics): yolo/data.yaml, images/<split>, labels/<split>\n" if "yolo" in formats else "")
             + ("COCO (Roboflow / RF-DETR): coco/<train|valid|test>/_annotations.coco.json\n" if "coco" in formats else "")
-            + ("Heads, shirts and writing are smoothed and people without a label are removed; every image was checked by a person.\nMethod and models (with licenses): metadata.json\n"
+            + ("Heads, shirts and writing are smoothed and people without a label are removed; every image was checked by a person.\n"
+               + (f"Generated with FLUX.2 klein, not real: {', '.join(replaced)}.\n" + ("The invented players were painted over real ones: a likeness cannot be ruled out.\n" if "players" in replaced else "") if replaced else "") +
+               "Method and models (with licenses): metadata.json\n"
                "Tip: choose the confidence threshold of your model with some unchanged images of your own. Set on these cleaned images it comes out far too low.\n" if anonymized else ""),
             encoding="utf-8",
         )
@@ -6468,6 +6606,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     share_clean_parser = commands.add_parser("share-clean")
     share_clean_parser.add_argument("--project", required=True)
+    share_clean_parser.add_argument("--hall", action="store_true", help="another hall, painted by FLUX")
+    share_clean_parser.add_argument("--court", action="store_true", help="another court, painted by FLUX")
+    share_clean_parser.add_argument("--players", action="store_true", help="invented players, only in the videos named by --adults")
+    share_clean_parser.add_argument("--adults", default="[]", help="JSON list of video ids that show only adults, confirmed by a person")
+    share_clean_parser.add_argument("--flux-python", default="")
+    share_clean_parser.add_argument("--flux-folder", default="", help="where the FLUX model is or goes")
     share_clean_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
     share_clean_parser.set_defaults(func=share_clean)
 

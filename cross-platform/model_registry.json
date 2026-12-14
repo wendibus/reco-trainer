@@ -66,6 +66,24 @@
       "managedBy": "rfdetr"
     },
     {
+      "id": "rf-detr-seg-medium",
+      "name": "RF-DETR Seg Medium (COCO)",
+      "purpose": "anonymize-faces",
+      "license": "Apache-2.0",
+      "licenseUrl": "https://github.com/roboflow/rf-detr/blob/main/LICENSE",
+      "source": "https://github.com/roboflow/rf-detr",
+      "managedBy": "rfdetr"
+    },
+    {
+      "id": "flux-2-klein-4b",
+      "name": "FLUX.2 klein 4B",
+      "purpose": "replace-scene",
+      "license": "Apache-2.0",
+      "licenseUrl": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/main/LICENSE.md",
+      "source": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B",
+      "managedBy": "flux"
+    },
+    {
       "id": "rf-detr-large",
       "name": "RF-DETR Large (COCO)",
       "purpose": "detector",

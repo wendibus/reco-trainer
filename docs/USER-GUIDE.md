@@ -272,6 +272,14 @@ This panel plays back a section of a video frame by frame, running the active mo
 2. **Look at every image.** Images with places the program is unsure about come first, outlined in yellow. **Enter** approves an image, **0** leaves it out. Drag a frame over a logo or banner to cover it, in this image or in the whole video when the camera does not move. A box that lies mostly under a covered area is left out of the labels.
 3. **Create the dataset.** Only approved images go into the ZIP file (YOLO and COCO). If you change an image or its boxes afterwards, it has to be prepared and approved again.
 
+**New hall, new court, new players (FLUX).** Three switches before preparing, also later in the review. FLUX.2 klein runs on this computer; the first use downloads about 16 GB. It takes a Mac with an Apple chip and 24 GB of memory, or an NVIDIA card with 12 GB.
+
+- **New hall** and **New court**: walls, windows, ceiling, or floor and lines, are repainted like a photo; hoops, goals and perspective stay. With at least five images from a camera that stands still, FLUX only gets the empty hall and paints a few versions per video. Otherwise every image gets its own, which takes longer.
+- **New players**: players and referees are replaced by invented people in the same pose and place, in two new plain kits. **Only for videos that you confirm show only adults**; in all other videos people are still smoothed. FLUX sees the real players for this, so a likeness cannot be ruled out: use **Original** in the review to compare every image.
+- Outlined in yellow: a box without its player, a player without a box, hardly any change, or a hoop that is gone. Balls stay as they are in the original.
+- Changing a switch prepares the images again and the review starts over. Measured on a Mac with M4 Pro: about 40 to 60 seconds per image. When the system disk has less than 25 GB left, the model goes next to the project. Balls that FLUX invents are removed again; a player who came out in a referee shirt is outlined.
+
+
 **Training with such a dataset** works as well as with the originals (measured on one match, 59 training images), but the images used for checking should include some unchanged ones of your own. Otherwise the confidence threshold comes out far too low and heads or bags are taken for the ball.
 
 The ZIP file contains no video names, folders or camera data. No program can promise that an image is truly anonymous: somebody who was at the match may still recognize the scene or the hall. If in doubt, leave the image out, above all with children.

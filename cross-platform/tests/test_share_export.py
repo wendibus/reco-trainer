@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import types
@@ -113,6 +114,113 @@ class CleanerTests(unittest.TestCase):
         self.assertEqual(max(y for _x, y in shirt), 200)
 
 
+class Flux:
+    """Stands in for FLUX: everything comes back in one colour."""
+    def __init__(self, colour=200):
+        self.colour, self.calls = colour, []
+
+    def edit(self, image, prompt, _folder, steps, start, _seed):
+        self.calls.append((image.copy(), prompt, steps, start))
+        return np.full_like(image, self.colour)
+
+    def close(self):
+        pass
+
+
+@unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
+class SceneTests(unittest.TestCase):
+    PEOPLE = [{"category": "player", "x": x, "y": y - h, "width": h * 0.4, "height": h} for x, y, h in ((60, 160, 40), (200, 200, 60), (120, 240, 80), (300, 260, 90))]
+    BALL = {"category": "ball", "x": 350.0, "y": 20.0, "width": 16.0, "height": 16.0}
+    HOOP = {"category": "hoop", "x": 20.0, "y": 20.0, "width": 20.0, "height": 14.0}
+
+    def swapper(self):
+        import scene_swap
+        shapes = types.SimpleNamespace(predict=lambda images, threshold: [types.SimpleNamespace(xyxy=[], class_id=[], mask=None) for _ in images])
+        return scene_swap.SceneSwapper(shapes, Flux(), Path("."))
+
+    def test_the_camera_is_read_from_the_people(self):
+        import scene_swap
+        horizon, growth = scene_swap.camera([(item["x"], item["y"], item["width"], item["height"]) for item in self.PEOPLE], 280)
+        self.assertAlmostEqual(horizon, 80, delta=3)
+        self.assertAlmostEqual(growth, 0.5, delta=0.02)
+
+    def test_only_the_chosen_part_is_replaced_and_boxes_stay(self):
+        image, empty, hall = noise(), np.full((280, 400, 3), 50, np.uint8), np.full((140, 200, 3), 220, np.uint8)
+        for swap in ({"hall": True, "court": False}, {"hall": False, "court": True}, {"hall": True, "court": True}):
+            result, left = self.swapper().stage(image, image, empty, hall, [*self.PEOPLE, self.BALL], [[[0, 0.5], [1, 0.5], [1, 1], [0, 1]]], swap)
+            self.assertEqual(result[5, 5, 0], 220 if swap["hall"] else 50)
+            self.assertEqual(result[275, 5, 0], 220 if swap["court"] else 50)
+            for rows, columns in ((slice(26, 30), slice(356, 360)), (slice(205, 215), slice(134, 138))):  # ball, middle of a player
+                self.assertTrue(np.array_equal(result[rows, columns], image[rows, columns]))
+            self.assertEqual(float(left[5, 5]), 0.0)
+
+    def test_new_players_leave_ball_goal_and_the_rest_alone(self):
+        image, swapper = noise(), self.swapper()
+        held = {"category": "ball", "x": 130.0, "y": 190.0, "width": 14.0, "height": 14.0}
+        result = swapper.players(image, [*self.PEOPLE, held, self.HOOP], "prompt", 3)
+        self.assertEqual(swapper.flux.calls[0][1:], ("prompt", 7, 2))
+        self.assertTrue(np.all(result[170:180, 130:140] == 200))
+        self.assertTrue(np.array_equal(result[195:199, 135:139], image[195:199, 135:139]))
+        self.assertTrue(np.array_equal(result[:60], image[:60]))
+        self.assertTrue(np.array_equal(swapper.players(image, [held], "prompt", 3), image))
+
+    def test_new_shirts_never_have_the_old_colours(self):
+        import scene_swap
+        for teams in (["blue", "red"], ["golden yellow", "black"], ["white", "golden yellow"], ["midnight navy", "golden yellow"]):
+            prompt = scene_swap.player_prompt("basketball", teams, 1)
+            for old, new in re.findall(r"replace ([a-z ]+) uniforms with (?:solid )?([a-z ]+) jerseys", prompt):
+                self.assertNotIn(old, scene_swap.ALIKE[new])
+                teams.remove(old)
+            self.assertEqual(teams, [])
+        self.assertIn("burgundy uniforms with midnight navy", scene_swap.player_prompt("basketball", ["midnight navy", "burgundy"], 2))  # the usual kits whenever they fit
+        self.assertEqual([scene_swap.colour_name(colour) for colour in ((180, 80, 30), (30, 30, 30), (240, 240, 240), (40, 190, 235))], ["blue", "black", "white", "golden yellow"])
+        self.assertIn("adult", scene_swap.player_prompt("handball", [], 0))
+
+    def test_what_looks_wrong_is_shown_to_somebody(self):
+        import scene_swap
+        image = noise()
+        boxes = [(item["x"], item["y"], item["width"], item["height"]) for item in self.PEOPLE]
+        other = np.full_like(image, (40, 190, 235))
+        self.assertEqual(scene_swap.doubts(image, other, self.PEOPLE, boxes, np.ones((280, 400)), False), [])
+        self.assertEqual(scene_swap.doubts(image, other, self.PEOPLE, boxes[1:] + [(5.0, 5.0, 10.0, 30.0)], np.ones((280, 400)), False), [boxes[0], (5.0, 5.0, 10.0, 30.0)])
+        self.assertEqual(scene_swap.doubts(image, image, self.PEOPLE, boxes, np.ones((280, 400)), False), boxes)  # hardly changed
+        self.assertEqual(scene_swap.doubts(image, image, self.PEOPLE, boxes, None, False), [])
+        grey = np.full_like(image, 130)
+        self.assertEqual(scene_swap.doubts(image, grey, self.PEOPLE, boxes, np.ones((280, 400)), False), boxes)  # players in referee shirts
+        self.assertEqual(scene_swap.doubts(255 - grey // 8, grey, [{**item, "category": "referee"} for item in self.PEOPLE], boxes, np.ones((280, 400)), False), [])
+        ball = lambda size: {"category": "ball", "x": 340.0, "y": 270.0 - size, "width": size, "height": size}  # noqa: E731
+        self.assertEqual(len(scene_swap.odd_balls(self.PEOPLE + [ball(60.0)], 280)), 1)
+        self.assertEqual(scene_swap.odd_balls(self.PEOPLE + [ball(14.0)], 280), [])
+
+    def test_the_flux_helper_reports_its_errors(self):
+        import scene_swap
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "flux_scene.py").write_text("import sys\nfor line in sys.stdin:\n    print('{\"ok\": true}' if 'prompts' in line else '{\"error\": \"no memory\"}', flush=True)\n", encoding="utf-8")
+            with mock.patch.object(scene_swap, "__file__", str(Path(folder) / "scene_swap.py")):
+                flux = scene_swap.Flux(sys.executable, "", ["a"])
+            self.addCleanup(flux.process.stdout.close)
+            with self.assertRaisesRegex(RuntimeError, "no memory"):
+                flux.edit(noise(), "a", Path(folder), 4, 0, 1)
+            self.assertEqual(sorted(path.name for path in Path(folder).iterdir()), ["flux_scene.py"])
+            flux.close()
+
+
+class FluxSetupTests(unittest.TestCase):
+    def test_weak_computers_and_full_disks_are_told_so(self):
+        import flux_scene
+        apple, card = {"accelerator": {"kind": "apple-gpu"}, "memoryGB": 48}, {"accelerator": {"kind": "nvidia"}, "memoryGB": 32}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(share_export, "flux_venv", lambda _root: Path(folder)), mock.patch.object(share_export, "flux_folders", lambda _root: [Path(folder) / "a", Path(folder) / "b"]):
+            for hardware, vram, free, expected in ((apple, None, 99e9, "download"), ({**apple, "memoryGB": 16}, None, 99e9, "computer"), (apple, None, 9e9, "space"), (card, 12.0, 99e9, "download"), (card, 8.0, 99e9, "computer"), (card, None, 99e9, "computer")):
+                with mock.patch.object(share_export, "hardware_summary", lambda: hardware), mock.patch.object(share_export, "nvidia_vram_gb", lambda: vram), mock.patch.object(share_export.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=free)):
+                    self.assertEqual(share_export.flux_state(Path(folder)), expected)
+            home = Path.home()
+            with mock.patch.object(share_export.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=9e9 if path == home else 99e9)):
+                self.assertEqual(share_export.flux_folder(Path(folder)), Path(folder) / "b")  # the disk of the project has room
+        for size in ((1920, 1080), (3840, 1040), (300, 200)):
+            width, height = flux_scene.working_size(*size)
+            self.assertTrue(width % 16 == height % 16 == 0 and width * height < 1.05e6)
+
+
 class DraftTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -143,10 +251,12 @@ class DraftTests(unittest.TestCase):
             command(argparse.Namespace(project=str(self.root), language="en", **values))
         return json.loads(output.getvalue().strip().splitlines()[-1])
 
-    def clean(self):
-        cleaner = types.SimpleNamespace(clean=mock.Mock(side_effect=lambda image, boxes: (image // 2, {"look": []})))
+    def clean(self, hall=False, court=False, players=False, adults="[]"):
+        cleaner = types.SimpleNamespace(clean=mock.Mock(side_effect=lambda image, boxes, bodies=True: (image // 2 if bodies else image, {"look": []})),
+                                        find_people=lambda _image: [(100.0, 60.0, 60.0, 180.0)], find_balls=lambda _image, _people: [(120.0, 64.0, 18.0, 18.0), (140.0, 200.0, 9.0, 9.0)],
+                                        without=mock.Mock(side_effect=lambda image, _boxes: image))
         with mock.patch.object(privacy_clean, "load", lambda *_args: cleaner):
-            return self.run_command(ml_worker.share_clean), cleaner.clean.call_count
+            return self.run_command(ml_worker.share_clean, hall=hall, court=court, players=players, adults=adults, flux_python="python", flux_folder=""), cleaner.clean.call_count
 
     def export(self):
         return self.run_command(ml_worker.export_dataset, formats="yolo,coco", draft=True, zip=True, app_version="1")
@@ -174,6 +284,63 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(self.clean(), ({"images": 6, "new": 1, "look": 0}, 1))
         answers = {item["id"]: item["answer"] for item in share_export.load_draft(self.root)["items"]}
         self.assertEqual((answers["v1-0"], answers["v1-1"], answers["v3-1"]), ("good", None, "out"))
+
+    @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
+    def test_new_players_only_where_everybody_is_confirmed_to_be_an_adult(self):
+        import scene_swap
+        self.clean()
+        for frame in self.frames:
+            share_export.share_answer({"id": frame["id"], "answer": "good"})
+        share_export.share_answer({"id": "v1-0", "areas": [[0.1, 0.1, 0.2, 0.2]], "scope": "video"})
+        flux, shapes = Flux(), types.SimpleNamespace(predict=lambda images, threshold: [types.SimpleNamespace(xyxy=[], class_id=[], mask=None) for _ in images])
+        with mock.patch.object(scene_swap, "Flux", lambda _python, _folder, _prompts: flux), mock.patch.object(scene_swap, "load", lambda _device, flux, folder: scene_swap.SceneSwapper(shapes, flux, folder)):
+            self.assertEqual(self.clean(players=True, adults='["v2"]')[0]["new"], 2)  # the others are as before
+            self.assertEqual(len(flux.calls), 2)
+            self.assertTrue(all("adult" in prompt and start == 2 for _image, prompt, _steps, start in flux.calls))
+            items = {item["id"]: item for item in share_export.share_info()["items"]}
+            self.assertEqual({key for key, item in items.items() if item["replaced"]}, {"v2-0", "v2-1"})
+            self.assertIn([0.35, 0.7143, 0.0225, 0.0321], items["v2-0"]["look"])  # an invented ball; the one with a box is none
+            self.assertNotIn([0.3, 0.2286, 0.045, 0.0643], items["v2-0"]["look"])
+            self.assertEqual((items["v2-0"]["answer"], items["v1-0"]["answer"]), (None, "good"))
+            self.assertEqual(share_export.share_info()["videoAreas"], {})
+            flux.calls.clear()
+            self.assertEqual(self.clean(hall=True, court=True, players=True, adults='["v2"]')[0]["new"], 6)
+            self.assertEqual(len(flux.calls), 8)  # a hall for every picture (too few for a shared one) and two with players
+            self.assertEqual(self.clean(hall=True, court=True, players=True, adults='["v2"]')[0]["new"], 0)
+        for frame in self.frames[::2]:
+            share_export.share_answer({"id": frame["id"], "answer": "good"})
+        with zipfile.ZipFile(self.export()["zip"]) as archive:
+            texts = {name.rsplit("/", 1)[-1]: archive.read(name).decode("utf-8") for name in archive.namelist() if name.endswith(("metadata.json", "README.txt"))}
+        metadata = json.loads(texts["metadata.json"])
+        self.assertEqual(metadata["anonymization"]["replaced"], ["hall", "court", "players"])
+        self.assertIn("flux-2-klein-4b", [entry["id"] for entry in metadata["models"]])
+        self.assertIn("likeness", texts["README.txt"])
+
+    @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
+    def test_pictures_of_a_steady_camera_share_a_few_halls(self):
+        import scene_swap
+        more = []
+        for index in range(8):
+            path = self.root / "frames" / f"s-{index}.jpg"
+            cv2.imwrite(str(path), noise())
+            more.append({**self.frames[0], "id": f"s-{index}", "relativePath": f"frames/{path.name}", "videoID": "steady"})
+        self.frames[:] = more
+        self.save()
+        flux, shapes = Flux(), types.SimpleNamespace(predict=lambda images, threshold: [types.SimpleNamespace(xyxy=[], class_id=[], mask=None) for _ in images])
+        with mock.patch.object(scene_swap, "Flux", lambda _python, _folder, _prompts: flux), mock.patch.object(scene_swap, "load", lambda _device, flux, folder: scene_swap.SceneSwapper(shapes, flux, folder)):
+            self.assertEqual(self.clean(hall=True, court=True)[0]["new"], 8)
+        self.assertTrue(1 <= len(flux.calls) <= 2 and all(call[2:] == (4, 0) for call in flux.calls))
+        self.assertEqual(len(list((share_export.folder_of(self.root) / "halls").glob("*.png"))), 1 + len(flux.calls))
+
+    def test_without_a_confirmed_video_nothing_starts(self):
+        with mock.patch.object(share_export, "venv_python_path", lambda _venv: Path(sys.executable)), mock.patch.object(share_export, "ensure_flux") as setup, mock.patch.object(share_export, "run_json") as run:
+            share_export.share_prepare_job({"players": True, "adults": ["unknown"]})
+            self.assertEqual((STATE.operation, setup.called, run.called), ("error", False, False))
+            setup.return_value, run.return_value = Path("flux"), {"images": 1, "look": 0}
+            share_export.share_prepare_job({"hall": True, "players": True, "adults": ["v1", "unknown"]})
+        command = run.call_args.args[0]
+        self.assertEqual(command[-8:-1], ["--hall", "--players", "--adults", '["v1"]', "--flux-python", "flux", "--flux-folder"])
+        STATE.update(error=None, busy=False)
 
     def test_answers_are_checked_and_paths_cannot_escape(self):
         share_export.save_draft(self.root, {"items": [{"id": "v1-0", "video": "v1", "key": "k", "file": "../../project.json"}], "videoAreas": {}})

@@ -10,7 +10,7 @@ const text: Record<Language, {
   title: string; tier: string; tierAuto: (tier: string) => string; tiers: Record<Tier, string>; tierHint: string;
   teacher: string; teacherAuto: (size: string) => string; teacherHint: string;
   refine: string; opencv: string; sam2: string; refineHint: string;
-  models: string; installed: string; onDemand: (size: string) => string; viaRfdetr: string; purposes: Record<string, string>;
+  models: string; installed: string; onDemand: (size: string) => string; viaRfdetr: string; onFirstUse: string; purposes: Record<string, string>;
 }> = {
   de: {
     title: 'Erweiterte Optionen', tier: 'Hardware-Stufe', tierAuto: (tier) => `Automatisch (${tier})`,
@@ -20,8 +20,8 @@ const text: Record<Language, {
     teacherHint: 'Größere Modelle finden mehr, brauchen aber mehr Zeit und Speicher.',
     refine: 'Boxen verfeinern mit', opencv: 'OpenCV', sam2: 'SAM 2 (experimentell)',
     refineHint: 'SAM 2 übernimmt nur kleine Korrekturen. In einem ersten Vergleich war es nicht messbar besser als OpenCV – bitte Stichproben prüfen.',
-    models: 'Modelle und Lizenzen', installed: 'geladen', onDemand: (size) => `wird bei Bedarf geladen (${size})`, viaRfdetr: 'über RF-DETR',
-    purposes: { detector: 'Erkennung', 'anonymize-faces': 'Anonymisierung', 'anonymize-text': 'Text unkenntlich', 'refine-boxes': 'Boxen verfeinern' },
+    models: 'Modelle und Lizenzen', installed: 'geladen', onDemand: (size) => `wird bei Bedarf geladen (${size})`, onFirstUse: 'beim ersten Einsatz geladen', viaRfdetr: 'über RF-DETR',
+    purposes: { 'replace-scene': 'Spieler und Halle austauschen', detector: 'Erkennung', 'anonymize-faces': 'Anonymisierung', 'anonymize-text': 'Text unkenntlich', 'refine-boxes': 'Boxen verfeinern' },
   },
   en: {
     title: 'Advanced options', tier: 'Hardware tier', tierAuto: (tier) => `Automatic (${tier})`,
@@ -31,8 +31,8 @@ const text: Record<Language, {
     teacherHint: 'Larger models find more but need more time and memory.',
     refine: 'Refine boxes with', opencv: 'OpenCV', sam2: 'SAM 2 (experimental)',
     refineHint: 'SAM 2 only takes over small corrections. In a first comparison it was not measurably better than OpenCV – please check samples.',
-    models: 'Models and licenses', installed: 'downloaded', onDemand: (size) => `downloaded when needed (${size})`, viaRfdetr: 'via RF-DETR',
-    purposes: { detector: 'detection', 'anonymize-faces': 'anonymization', 'anonymize-text': 'hiding text', 'refine-boxes': 'refining boxes' },
+    models: 'Models and licenses', installed: 'downloaded', onDemand: (size) => `downloaded when needed (${size})`, onFirstUse: 'downloaded on first use', viaRfdetr: 'via RF-DETR',
+    purposes: { 'replace-scene': 'replacing players and hall', detector: 'detection', 'anonymize-faces': 'anonymization', 'anonymize-text': 'hiding text', 'refine-boxes': 'refining boxes' },
   },
   es: {
     title: 'Opciones avanzadas', tier: 'Nivel de hardware', tierAuto: (tier) => `Automático (${tier})`,
@@ -42,8 +42,8 @@ const text: Record<Language, {
     teacherHint: 'Los modelos grandes encuentran más, pero necesitan más tiempo y memoria.',
     refine: 'Refinar cuadros con', opencv: 'OpenCV', sam2: 'SAM 2 (experimental)',
     refineHint: 'SAM 2 solo aplica correcciones pequeñas. En una primera comparación no fue mejor que OpenCV de forma medible: revisa algunas muestras.',
-    models: 'Modelos y licencias', installed: 'descargado', onDemand: (size) => `se descarga cuando haga falta (${size})`, viaRfdetr: 'mediante RF-DETR',
-    purposes: { detector: 'detección', 'anonymize-faces': 'anonimización', 'anonymize-text': 'ocultar texto', 'refine-boxes': 'refinar cuadros' },
+    models: 'Modelos y licencias', installed: 'descargado', onDemand: (size) => `se descarga cuando haga falta (${size})`, onFirstUse: 'se descarga con el primer uso', viaRfdetr: 'mediante RF-DETR',
+    purposes: { 'replace-scene': 'sustituir jugadores y pabellón', detector: 'detección', 'anonymize-faces': 'anonimización', 'anonymize-text': 'ocultar texto', 'refine-boxes': 'refinar cuadros' },
   },
   fr: {
     title: 'Options avancées', tier: 'Niveau matériel', tierAuto: (tier) => `Automatique (${tier})`,
@@ -53,8 +53,8 @@ const text: Record<Language, {
     teacherHint: 'Les grands modèles trouvent davantage mais demandent plus de temps et de mémoire.',
     refine: 'Affiner les boîtes avec', opencv: 'OpenCV', sam2: 'SAM 2 (expérimental)',
     refineHint: 'SAM 2 n’applique que de petites corrections. Dans une première comparaison, il n’était pas mesurablement meilleur qu’OpenCV – vérifiez des échantillons.',
-    models: 'Modèles et licences', installed: 'téléchargé', onDemand: (size) => `téléchargé si nécessaire (${size})`, viaRfdetr: 'via RF-DETR',
-    purposes: { detector: 'détection', 'anonymize-faces': 'anonymisation', 'anonymize-text': 'masquer le texte', 'refine-boxes': 'affiner les boîtes' },
+    models: 'Modèles et licences', installed: 'téléchargé', onDemand: (size) => `téléchargé si nécessaire (${size})`, onFirstUse: 'téléchargé à la première utilisation', viaRfdetr: 'via RF-DETR',
+    purposes: { 'replace-scene': 'remplacer joueurs et salle', detector: 'détection', 'anonymize-faces': 'anonymisation', 'anonymize-text': 'masquer le texte', 'refine-boxes': 'affiner les boîtes' },
   },
 };
 
@@ -96,7 +96,7 @@ export function AdvancedOptions({ language, tierInfo, registry, settings, onChan
     <div className="advanced-models"><strong>{t.models}</strong><ul>
       {registry.map((model) => <li key={model.id}>
         <span>{model.name}</span>
-        <span className="advanced-model-meta">{t.purposes[model.purpose ?? ''] ?? model.purpose} · {model.licenseUrl ? <a href={model.licenseUrl} target="_blank" rel="noreferrer">{model.license}</a> : model.license} · {model.managedBy ? t.viaRfdetr : model.installed ? `✓ ${t.installed}` : t.onDemand(sizeLabel(model.bytes))}</span>
+        <span className="advanced-model-meta">{t.purposes[model.purpose ?? ''] ?? model.purpose} · {model.licenseUrl ? <a href={model.licenseUrl} target="_blank" rel="noreferrer">{model.license}</a> : model.license} · {model.managedBy === 'flux' ? t.onFirstUse : model.managedBy ? t.viaRfdetr : model.installed ? `✓ ${t.installed}` : t.onDemand(sizeLabel(model.bytes))}</span>
       </li>)}
     </ul></div>
     </div>

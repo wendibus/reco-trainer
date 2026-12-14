@@ -8,7 +8,7 @@ In this order:
     Only colours from inside the area are mixed, so a head cannot be computed back from its edge,
   * people without a label (spectators, bench, table) are removed and the background is filled in.
 
-Nothing is generated and nobody is replaced: what is gone is gone, and players stay where their boxes are.
+Nothing is generated here and nobody is replaced (scene_swap.py can do that): what is gone is gone, and players stay where their boxes are.
 The result is then searched again. Whatever still looks like a face or a head is reported, and a person
 decides. No program can promise that nothing personal is left.
 
@@ -148,6 +148,19 @@ class Cleaner:
                 found.append((float(score), bool(cut), (float(x1 + left), float(y1 + top), float(x2 - x1), float(y2 - y1))))
         return merge_people(found)
 
+    def find_balls(self, image: Any, people: list[Box]) -> list[Box]:
+        """Balls close to these people, also small ones: each person is looked at enlarged."""
+        height, width = image.shape[:2]
+        areas, found = [], []
+        for x, y, w, h in people:
+            margin = h * 0.35
+            areas.append((int(max(0, x - margin)), int(max(0, y - margin)), int(min(width, x + w + margin)), int(min(height, y + h + margin))))
+        for (left, top, _right, _bottom), answer in zip(areas, self._predict(self.people_model, image, areas, 0.3)):
+            for (x1, y1, x2, y2), kind, score in zip(answer.xyxy, answer.class_id, answer.confidence):
+                if int(kind) == 37:  # COCO sports ball
+                    found.append((float(score), False, (float(x1 + left), float(y1 + top), float(x2 - x1), float(y2 - y1))))
+        return merge_people(found)
+
     def find_bodies(self, image: Any, people: list[Box]) -> tuple[list[Any], list[Any]]:
         import numpy as np
 
@@ -205,8 +218,22 @@ class Cleaner:
             share = np.minimum(cv2.distanceTransform(wanted, cv2.DIST_L2, 5) / 3, 1)[..., None]
             image[area] = (filled * share + patch * (1 - share)).astype(np.uint8)
 
-    def clean(self, image: Any, annotations: list[dict[str, Any]]) -> tuple[Any, dict[str, Any]]:
-        """(clean picture, report). `annotations` are in this picture's pixels and are only read.
+    def without(self, image: Any, items: list[dict[str, Any]]) -> Any:
+        """The picture with everything in these boxes filled in from its surroundings."""
+        import numpy as np
+
+        gone = np.zeros(image.shape[:2], np.uint8)
+        for item in items:
+            x, y, w, h = (float(item[key]) for key in ("x", "y", "width", "height"))
+            edge = max(6.0, h * 0.12)
+            gone[int(max(0, y - edge)):int(y + h + edge) + 1, int(max(0, x - edge)):int(x + w + edge) + 1] = 255
+        result = image.copy()
+        if gone.any():
+            self.fill(result, gone)
+        return result
+
+    def clean(self, image: Any, annotations: list[dict[str, Any]], bodies: bool = True) -> tuple[Any, dict[str, Any]]:
+        """(clean picture, report). Without `bodies` people with a box stay as they are: they are going to be replaced. `annotations` are in this picture's pixels and are only read.
         `look` in the report names places (shares of the picture) that a person should look at."""
         import cv2
         import numpy as np
@@ -225,6 +252,9 @@ class Cleaner:
                 shirts.append([(x + w * 0.2, y + h * 0.2), (x + w * 0.8, y + h * 0.2), (x + w * 0.8, y + h * 0.6), (x + w * 0.2, y + h * 0.6)])
         heads += [(x + w / 2, y + h / 2, w * 0.85, h * 0.85) for x, y, w, h, _score in self.faces.detect_faces(image)]
         writing = self.find_writing(image)
+        if not bodies:
+            heads, shirts = [], []
+            writing = [region for region in writing if not any(x <= region.x + region.width / 2 <= x + w and y <= region.y + region.height / 2 <= y + h for x, y, w, h in labelled)]
 
         result = image.copy()
         covered = np.zeros((height, width), np.uint8)

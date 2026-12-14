@@ -52,6 +52,9 @@ Alles läuft auf deinem eigenen Rechner. Videos und Bilder werden nirgendwohin g
 5. Datensatz ohne persönliche Daten weitergeben
 
    Werkzeuge > Datensatz exportieren > „Zum Weitergeben, ohne persönliche Daten“
+   Auf Wunsch gestaltet FLUX Halle, Spielfeld und Spieler neu. Das lädt beim ersten Mal
+   16 GB und braucht einen Mac mit Apple-Chip und 24 GB Arbeitsspeicher oder eine
+   NVIDIA-Karte mit 12 GB. Neue Spieler nur bei Videos, auf denen nur Erwachsene sind.
    Bitte sieh dir jedes Bild wirklich an. Logos und Banner übersieht das Programm manchmal,
    die deckst du mit der Maus ab. Kein Programm kann völlige Anonymität garantieren.
    Im Zweifel ein Bild weglassen, besonders wenn Kinder zu sehen sind.

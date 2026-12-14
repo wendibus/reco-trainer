@@ -288,3 +288,22 @@ div.steps-add { cursor:default; padding:18px; text-align:center; }
 .share-look { fill:none; stroke:#f4b90a; stroke-width:2.5; }
 .share-loupe { flex:none; width:100%; height:34%; border-top:1px solid #444; background:var(--stage); }
 .export-purpose { display:grid; gap:8px; margin:0; padding:0; border:0; }
+.share-switches { display:grid; gap:12px; }
+.share-switches label { display:flex; align-items:flex-start; gap:10px; cursor:pointer; text-align:left; }
+.share-switches span { display:grid; gap:2px; font-weight:600; }
+.share-switches small { color:var(--label-2); font-size:13px; font-weight:400; line-height:1.4; }
+.steps-question .share-switches { padding-top:14px; border-top:1px solid var(--sep); }
+.steps-question .share-switches small { display:none; }
+.steps-empty .share-switches { max-width:460px; }
+.share-switches input { appearance:none; flex:none; position:relative; width:38px; height:22px; margin:0; border:0; border-radius:99px; background:var(--label-3); cursor:pointer; transition:background-color .15s ease; }
+.share-switches input::before { content:''; position:absolute; top:2px; left:2px; width:18px; height:18px; border-radius:50%; background:#fff; transition:transform .15s ease; }
+.share-switches input:checked { background:var(--accent); }
+.share-switches input:checked::before { transform:translateX(16px); }
+.share-switches input:disabled { opacity:.45; }
+@media (prefers-reduced-motion:reduce) { .share-switches input, .share-switches input::before { transition:none; } }
+.share-switches fieldset { text-align:left; display:grid; gap:10px; margin:0; padding:2px 0 0 48px; border:0; }
+.share-switches legend { padding:0 0 8px; font-weight:600; }
+.share-switches fieldset span { font-weight:400; }
+.share-switches fieldset input { width:18px; height:18px; margin:1px 0 0; appearance:auto; background:none; accent-color:var(--accent); }
+.share-switches fieldset input::before { content:none; }
+.share-switches p { margin:0; color:var(--label-2); font-size:13px; line-height:1.4; }

@@ -52,6 +52,9 @@ Everything runs on your own computer. Videos and images are not sent anywhere.
 5. Share a dataset without personal data
 
    Tools > Export dataset > “For sharing, without personal data”
+   If you like, FLUX repaints hall, court and players. The first time this downloads
+   16 GB, and it takes a Mac with an Apple chip and 24 GB of memory or an NVIDIA card
+   with 12 GB. New players only for videos that show only adults.
    Please really look at every image. The program sometimes misses logos and banners;
    cover those with the mouse. No program can guarantee complete anonymity.
    If in doubt leave an image out, especially when children can be seen.

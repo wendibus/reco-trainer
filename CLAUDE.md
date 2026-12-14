@@ -71,11 +71,15 @@
 - The old interface shows `RecoView` too ("Simulate ball tracking"); the earlier simulation on one video is its second tab (`ToolView.Tracking`).
 - Sharing a dataset without personal data: `privacy_clean.py` (ML venv: people, body pose, smoothing, removal with LaMa), `share_export.py` (draft and
   answers in `.runtime/share`, `/api/share*`), `ShareView`. `ml_worker.py share-clean` prepares, `export-dataset --draft` writes only images a person approved
-  and whose picture and boxes are unchanged since. Raise `privacy_clean.VERSION` when cleaning changes. Nothing is generated. Tried
-  with FLUX.2 klein: painting over the original looks good and keeps positions, but the model sees the real faces and nobody can show that the new one is
-  not them; painting from the cleaned picture leaves grey heads, changes team colours and puts players in referee shirts, at one to four minutes per picture.
+  and whose picture and boxes are unchanged since. Raise `privacy_clean.VERSION` when cleaning changes. Without a switch nothing is generated.
+  With FLUX painting over the original looks good and keeps positions, but the model sees the real faces and nobody can show that the new one is
+  not them, so the review compares with the original; painting from the cleaned picture leaves grey heads, changes team colours and puts players in referee shirts, at one to four minutes per picture.
   Measured as Reco sees it (three 10 s stretches, 59 training images): followed 44/30/52 % with a model from cleaned images, 42/22/50 % from the originals,
   41 of 42 samples the ball, but only with the threshold set on original images (0.50). Set on cleaned ones it was 0.10 and most samples were no ball.
+  Switches `hall` / `court` / `players` (`scene_swap.py`, kept in the draft as `swap`, with `adults` = video ids): FLUX.2 klein through `flux_scene.py` in its own
+  venv (`share_export.ensure_flux`, diffusers, no ComfyUI). The hall is painted from the empty view of the video (nobody in it), players with the method of the
+  earlier AI export: seven steps, the first two skipped, pasted back only around their boxes. **New players only in videos confirmed to show only adults, also on the server side;**
+  never weaken that. Others stay smoothed. Raise `scene_swap.VERSION` when the painting or a prompt changes. A drawn hall without a model was tried and looked artificial.
   `anonymize.py` is the older, weaker blur; it only serves the training option "anonymized training images" and must not be used for sharing.
 - ZIP for testers: `scripts/package-tester.sh <folder>` (one ZIP for three systems, guides in `scripts/tester/`). It packs only files git knows.
 - The picture editor's shortcuts are global; `setEditorKeys(false)` keeps them off where no picture is edited.

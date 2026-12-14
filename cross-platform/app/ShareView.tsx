@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { ExportResult } from './ExportDialog';
 import type { Language, Trainer } from './useTrainer';
 
 type Area = [number, number, number, number]; // shares of the picture: x, y, width, height
-type Item = { id: string; key: string; video: string; videoName: string; width: number; height: number; look: Area[]; areas: Area[]; answer: 'good' | 'out' | null };
-type Info = { items: Item[]; videoAreas: Record<string, Area[]> };
+type Item = { id: string; key: string; video: string; videoName: string; width: number; height: number; look: Area[]; areas: Area[]; answer: 'good' | 'out' | null; replaced?: boolean };
+type Swap = { hall: boolean; court: boolean; players: boolean; adults: string[] };
+type Info = { items: Item[]; videoAreas: Record<string, Area[]>; swap?: Partial<Swap>; adults?: string[]; indoor?: boolean; flux?: 'ready' | 'download' | 'computer' | 'space'; videos?: { id: string; name: string }[] };
 
 const text = {
   de: {
+    swapTitle: 'Mit FLUX austauschen', hall: 'Neue Halle', hallHint: 'FLUX gestaltet Wände, Fenster und Decke fotorealistisch neu. Körbe, Tore und Perspektive bleiben.', court: 'Neues Spielfeld', courtHint: 'FLUX gestaltet Boden und Linien neu.', players: 'Neue Spieler', playersHint: 'FLUX ersetzt Spieler und Schiedsrichter durch erfundene Personen in gleicher Haltung. Nur für Videos mit Erwachsenen.', adults: 'Auf welchen Videos sind nur Erwachsene zu sehen?', adultsHint: 'Nur diese Videos bekommen neue Spieler. Auf allen anderen werden sie unkenntlich gemacht.', swapNote: 'Ohne Auswahl werden Spieler nur unkenntlich gemacht. FLUX braucht etwa eine halbe bis zwei Minuten je Bild.', likeness: 'FLUX sieht dabei die echten Spieler. Eine Ähnlichkeit lässt sich nicht ausschließen, vergleiche deshalb jedes Bild mit dem Original.', flux: { computer: 'Dafür braucht es einen Mac mit Apple-Chip und 24 GB Arbeitsspeicher oder eine NVIDIA-Karte mit 12 GB.', space: 'Dafür müssen 25 GB auf der Festplatte frei sein.', download: 'Beim ersten Mal wird FLUX geladen, etwa 16 GB.' }, original: 'Original', originalHint: 'Zum Vergleich dein eigenes Bild zeigen. Es wird nicht weitergegeben.', shown: 'Ergebnis', shownHint: 'Das Bild zeigen, das weitergegeben wird.', alike: 'Ist jemand wiederzuerkennen?', alikeWhy: 'Vergleiche Gesichter und Trikots mit dem Original. Jede Box muss noch zu einem Spieler passen.', newSetting: 'Mit neuer Einstellung vorbereiten', newSettingHint: 'Alle Bilder werden neu vorbereitet. Deine Antworten und Abdeckungen beginnen von vorn.',
     title: 'Datensatz zum Weitergeben', intro: 'Der Trainer entfernt alles Persönliche aus Kopien deiner Bilder. Du siehst jedes Bild an und entscheidest. Deine eigenen Bilder bleiben, wie sie sind.',
     steps: ['Köpfe, Trikots mit Nummer und Name sowie Schriften werden unkenntlich.', 'Zuschauer, Bank und Kampfgericht ohne Box verschwinden aus dem Bild.', 'Logos und Hallenwerbung kann der Trainer übersehen. Die deckst du selbst ab.'],
     prepare: 'Bilder vorbereiten', prepareHint: 'Kopien der geprüften Bilder bereinigen. Das dauert etwa 10 Sekunden je Bild.', again: 'Geänderte Bilder neu vorbereiten', againHint: 'Nur neue oder geänderte Bilder werden bereinigt. Deine Antworten bleiben.', needsMl: 'Dafür zuerst „ML einrichten“ wählen.',
@@ -18,6 +20,7 @@ const text = {
     create: (n: number) => n === 1 ? 'Datensatz mit 1 Bild erstellen' : `Datensatz mit ${n} Bildern erstellen`, createHint: 'YOLO und COCO in einer ZIP-Datei, nur mit den freigegebenen Bildern.', promise: 'Ob ein Bild wirklich anonym ist, kann kein Programm versprechen. Im Zweifel lass es weg. Wer beim Spiel war, kann Szene oder Halle trotzdem wiedererkennen.',
   },
   en: {
+    swapTitle: 'Replace with FLUX', hall: 'New hall', hallHint: 'FLUX repaints walls, windows and ceiling like a photo. Hoops, goals and perspective stay.', court: 'New court', courtHint: 'FLUX repaints floor and lines.', players: 'New players', playersHint: 'FLUX replaces players and referees with invented people in the same pose. Only for videos of adults.', adults: 'Which videos show only adults?', adultsHint: 'Only these videos get new players. In all others they are made unrecognizable.', swapNote: 'Without a choice, players are only made unrecognizable. FLUX takes about half a minute to two minutes per image.', likeness: 'FLUX sees the real players for this. A likeness cannot be ruled out, so compare every image with the original.', flux: { computer: 'This takes a Mac with an Apple chip and 24 GB of memory, or an NVIDIA card with 12 GB.', space: 'This needs 25 GB of free disk space.', download: 'The first time, FLUX is downloaded, about 16 GB.' }, original: 'Original', originalHint: 'Show your own image for comparison. It is not shared.', shown: 'Result', shownHint: 'Show the image that will be shared.', alike: 'Can anybody be recognized?', alikeWhy: 'Compare faces and shirts with the original. Every box must still fit a player.', newSetting: 'Prepare with the new setting', newSettingHint: 'All images are prepared again. Your answers and covered areas start over.',
     title: 'Dataset for sharing', intro: 'The trainer removes everything personal from copies of your images. You look at each one and decide. Your own images stay as they are.',
     steps: ['Heads, shirts with number and name, and writing become unrecognizable.', 'Spectators, bench and officials’ table without a box disappear from the image.', 'The trainer can miss logos and advertising. You cover those yourself.'],
     prepare: 'Prepare images', prepareHint: 'Clean copies of the checked images. This takes about 10 seconds per image.', again: 'Prepare changed images again', againHint: 'Only new or changed images are cleaned. Your answers stay.', needsMl: 'Choose “Set up ML” first.',
@@ -28,6 +31,7 @@ const text = {
     create: (n: number) => n === 1 ? 'Create dataset with 1 image' : `Create dataset with ${n} images`, createHint: 'YOLO and COCO in one ZIP file, with the approved images only.', promise: 'No program can promise that an image is truly anonymous. If in doubt, leave it out. Somebody who was at the match may still recognize the scene or the hall.',
   },
   es: {
+    swapTitle: 'Sustituir con FLUX', hall: 'Pabellón nuevo', hallHint: 'FLUX rehace paredes, ventanas y techo con aspecto de foto. Canastas, porterías y perspectiva se conservan.', court: 'Pista nueva', courtHint: 'FLUX rehace el suelo y las líneas.', players: 'Jugadores nuevos', playersHint: 'FLUX sustituye a jugadores y árbitros por personas inventadas en la misma postura. Solo para vídeos con adultos.', adults: '¿En qué vídeos se ven solo adultos?', adultsHint: 'Solo estos vídeos reciben jugadores nuevos. En los demás quedan irreconocibles.', swapNote: 'Sin elegir nada, los jugadores solo quedan irreconocibles. FLUX tarda entre medio minuto y dos minutos por imagen.', likeness: 'FLUX ve para ello a los jugadores reales. No se puede descartar un parecido; compara cada imagen con el original.', flux: { computer: 'Se necesita un Mac con chip de Apple y 24 GB de memoria o una tarjeta NVIDIA con 12 GB.', space: 'Se necesitan 25 GB libres en el disco.', download: 'La primera vez se descarga FLUX, unos 16 GB.' }, original: 'Original', originalHint: 'Mostrar tu propia imagen para comparar. No se comparte.', shown: 'Resultado', shownHint: 'Mostrar la imagen que se compartirá.', alike: '¿Se reconoce a alguien?', alikeWhy: 'Compara caras y camisetas con el original. Cada cuadro debe seguir encajando con un jugador.', newSetting: 'Preparar con el nuevo ajuste', newSettingHint: 'Todas las imágenes se preparan de nuevo. Tus respuestas y zonas tapadas empiezan de cero.',
     title: 'Conjunto de datos para compartir', intro: 'El entrenador elimina todo lo personal de copias de tus imágenes. Tú miras cada una y decides. Tus propias imágenes no cambian.',
     steps: ['Las cabezas, las camisetas con número y nombre y los textos quedan irreconocibles.', 'El público, el banquillo y la mesa sin cuadro desaparecen de la imagen.', 'El programa puede pasar por alto logotipos y publicidad. Esos los tapas tú.'],
     prepare: 'Preparar imágenes', prepareHint: 'Limpiar copias de las imágenes revisadas. Tarda unos 10 segundos por imagen.', again: 'Preparar de nuevo las imágenes cambiadas', againHint: 'Solo se limpian las imágenes nuevas o cambiadas. Tus respuestas se conservan.', needsMl: 'Primero elige «Configurar ML».',
@@ -38,6 +42,7 @@ const text = {
     create: (n: number) => n === 1 ? 'Crear conjunto con 1 imagen' : `Crear conjunto con ${n} imágenes`, createHint: 'YOLO y COCO en un archivo ZIP, solo con las imágenes aprobadas.', promise: 'Ningún programa puede prometer que una imagen sea realmente anónima. Si dudas, déjala fuera. Quien estuvo en el partido aún puede reconocer la escena o el pabellón.',
   },
   fr: {
+    swapTitle: 'Remplacer avec FLUX', hall: 'Nouvelle salle', hallHint: 'FLUX refait murs, fenêtres et plafond comme sur une photo. Paniers, buts et perspective restent.', court: 'Nouveau terrain', courtHint: 'FLUX refait le sol et les lignes.', players: 'Nouveaux joueurs', playersHint: 'FLUX remplace joueurs et arbitres par des personnes inventées dans la même posture. Seulement pour les vidéos avec des adultes.', adults: 'Quelles vidéos ne montrent que des adultes ?', adultsHint: 'Seules ces vidéos reçoivent de nouveaux joueurs. Dans les autres, ils sont rendus méconnaissables.', swapNote: 'Sans choix, les joueurs sont seulement rendus méconnaissables. FLUX demande entre une demi-minute et deux minutes par image.', likeness: 'FLUX voit pour cela les vrais joueurs. Une ressemblance ne peut être exclue, compare donc chaque image avec l’original.', flux: { computer: 'Il faut un Mac avec une puce Apple et 24 Go de mémoire, ou une carte NVIDIA de 12 Go.', space: 'Il faut 25 Go libres sur le disque.', download: 'La première fois, FLUX est téléchargé, environ 16 Go.' }, original: 'Original', originalHint: 'Afficher ta propre image pour comparer. Elle n’est pas partagée.', shown: 'Résultat', shownHint: 'Afficher l’image qui sera partagée.', alike: 'Peut-on reconnaître quelqu’un ?', alikeWhy: 'Compare visages et maillots avec l’original. Chaque boîte doit encore correspondre à un joueur.', newSetting: 'Préparer avec le nouveau réglage', newSettingHint: 'Toutes les images sont préparées à nouveau. Tes réponses et zones couvertes repartent de zéro.',
     title: 'Jeu de données à partager', intro: 'Le programme retire tout ce qui est personnel de copies de tes images. Tu regardes chacune et tu décides. Tes propres images ne changent pas.',
     steps: ['Les têtes, les maillots avec numéro et nom et les textes deviennent méconnaissables.', 'Le public, le banc et la table de marque sans boîte disparaissent de l’image.', 'Le programme peut manquer des logos et des publicités. Tu les couvres toi-même.'],
     prepare: 'Préparer les images', prepareHint: 'Nettoyer des copies des images vérifiées. Compte environ 10 secondes par image.', again: 'Préparer à nouveau les images modifiées', againHint: 'Seules les images nouvelles ou modifiées sont nettoyées. Tes réponses restent.', needsMl: 'Choisis d’abord « Configurer le ML ».',
@@ -55,13 +60,15 @@ export default function ShareView({ trainer }: { trainer: Trainer }) {
   const s = text[language];
   const [info, setInfo] = useState<Info | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
+  const [original, setOriginal] = useState(false);
   const [scope, setScope] = useState<'picture' | 'video'>('picture');
   const [error, setError] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<Swap | null>(null); // null: as the pictures are now
 
   useEffect(() => {
     if (isWorking || !worker?.projectRoot) return;
     let active = true;
-    post('/api/share').then((result) => { if (active) setInfo(result as unknown as Info); }, (failure) => { if (active) setError(String(failure)); });
+    post('/api/share').then((result) => { if (active) { setInfo(result as unknown as Info); setChosen(null); } }, (failure) => { if (active) setError(String(failure)); });
     return () => { active = false; };
   }, [isWorking, worker?.projectRoot]);
 
@@ -80,11 +87,16 @@ export default function ShareView({ trainer }: { trainer: Trainer }) {
     if (!item || isWorking || !await attempt(() => post('/api/share/answer', { id: item.id, answer: value }))) return;
     change(item.id, { answer: value });
     const place = items.indexOf(item);
+    setOriginal(false);
     setCurrent([...items.slice(place + 1), ...items.slice(0, place)].find((entry) => !entry.answer)?.id ?? null);
   }
   async function cover(areas: Area[]) {
     if (!item || isWorking || !await attempt(() => post('/api/share/answer', { id: item.id, areas, scope }))) return;
     if (scope === 'video') setInfo((now) => now && { ...now, videoAreas: { ...now.videoAreas, [item.video]: areas } }); else change(item.id, { areas });
+  }
+  function compare(event: ReactMouseEvent<HTMLButtonElement>, real: boolean) {
+    setOriginal(real);
+    if (event.detail > 0) event.currentTarget.blur(); // clicked: Enter goes on approving images
   }
   const keys = useRef({ answer, move: (_by: number) => {} });
   keys.current = { answer, move: (by) => { const next = item && items[items.indexOf(item) + by]; if (next) setCurrent(next.id); } };
@@ -100,30 +112,48 @@ export default function ShareView({ trainer }: { trainer: Trainer }) {
   }, []);
 
   const problem = error && <div className="benchmark-error" role="alert">{error}</div>;
-  const prepare = (label: string, hint: string, first: boolean) => <button data-hint={hint} type="button" className={first ? 'primary-button' : 'secondary-button'} disabled={isWorking || !worker?.mlReady} onClick={() => void attempt(() => post('/api/share/prepare', {}))}>{label}</button>;
+  const prepared: Swap = { hall: !!info?.swap?.hall, court: !!info?.swap?.court, players: !!info?.swap?.players, adults: info?.adults ?? [] }, swap = chosen ?? prepared;
+  const key = (value: Swap) => JSON.stringify([value.hall, value.court, value.players && [...value.adults].sort()]);
+  const changed = key(swap) !== key(prepared), unnamed = swap.players && !swap.adults.length;
+  const blocked = info?.flux === 'computer' || info?.flux === 'space';
+  const switches = <div className="share-switches" role="group" aria-label={s.swapTitle}>
+    {([['hall', s.hall, s.hallHint], ['court', s.court, s.courtHint], ['players', s.players, s.playersHint]] as const).filter(([part]) => part === 'players' || info?.indoor !== false).map(([part, label, hint]) => <label key={part} data-hint={hint}>
+      <input type="checkbox" role="switch" checked={swap[part]} disabled={isWorking || (blocked && !swap[part])} onChange={(event) => setChosen({ ...swap, [part]: event.target.checked })} /><span>{label}<small>{hint}</small></span>
+    </label>)}
+    {swap.players && <fieldset><legend>{s.adults}</legend>{(info?.videos ?? []).map((video) => <label key={video.id} data-hint={s.adultsHint}>
+      <input type="checkbox" checked={swap.adults.includes(video.id)} disabled={isWorking} onChange={(event) => setChosen({ ...swap, adults: event.target.checked ? [...swap.adults, video.id] : swap.adults.filter((id) => id !== video.id) })} /><span>{video.name}</span>
+    </label>)}<p>{s.adultsHint} {s.likeness}</p></fieldset>}
+    {info?.flux && info.flux !== 'ready' && (blocked || swap.hall || swap.court || swap.players) && <p>{s.flux[info.flux]}</p>}
+  </div>;
+  const prepare = (label: string, hint: string, first: boolean) => <button data-hint={hint} type="button" className={first ? 'primary-button' : 'secondary-button'} disabled={isWorking || !worker?.mlReady || unnamed} onClick={() => void attempt(() => post('/api/share/prepare', swap))}>{label}</button>;
   if (!info) return <div className="steps-empty">{problem}</div>;
   if (!items.length) return <div className="steps-scroll"><div className="steps-content">
     <div className="steps-title"><div><h2>{s.title}</h2><p>{s.intro}</p></div></div>
     <section className="steps-panel"><ul className="share-steps">{s.steps.map((line) => <li key={line}>{line}</li>)}</ul><p>{s.promise}</p></section>
+    <section className="steps-panel">{switches}<p>{s.swapNote}</p></section>
     {!worker?.mlReady && <p role="alert">{s.needsMl}</p>}{problem}
     <div className="steps-actions">{prepare(s.prepare, s.prepareHint, true)}</div>
   </div></div>;
 
   const strip = <nav className="hard-strip" aria-label={s.progress(good + out, items.length)}>{items.map((entry, index) => <button key={entry.id} data-hint={s.go(index + 1)} aria-label={s.go(index + 1)} aria-current={entry === item ? 'true' : undefined} type="button" className={entry.answer === 'good' ? 'ball' : entry.answer === 'out' ? 'skip' : ''} onClick={() => setCurrent(entry.id)} />)}</nav>;
-  const create = <button data-hint={s.createHint} type="button" className={good + out === items.length ? 'primary-button' : 'secondary-button'} disabled={!good || isWorking} onClick={() => void runML('/api/export-dataset', { anonymize: true, formats: ['yolo', 'coco'], zip: true })}>{s.create(good)}</button>;
-  const again = prepare(s.again, s.againHint, false);
+  const create = <button data-hint={s.createHint} type="button" className={good + out === items.length ? 'primary-button' : 'secondary-button'} disabled={!good || isWorking || changed} onClick={() => void runML('/api/export-dataset', { anonymize: true, formats: ['yolo', 'coco'], zip: true })}>{s.create(good)}</button>;
+  const again = changed ? prepare(s.newSetting, s.newSettingHint, true) : prepare(s.again, s.againHint, false);
   const last = worker?.jobs?.recent?.[0];
   const made = last?.type === 'export-dataset' && last.status === 'done' && !isWorking && <ExportResult job={last} language={language} onReveal={(exportName) => void attempt(() => post('/api/reveal-training-folder', { exportName }))} />;
-  if (!item) return <div className="steps-empty"><h2>{s.allDone}</h2><p>{s.result(good, out)}</p><p>{s.promise}</p>{strip}{problem}{made}<div className="steps-actions">{again}{create}</div></div>;
+  if (!item) return <div className="steps-empty"><h2>{s.allDone}</h2><p>{s.result(good, out)}</p><p>{s.promise}</p>{strip}{problem}{made}{switches}<div className="steps-actions">{again}{create}</div></div>;
 
   return <div className="steps-editor asking hard share">
     <div className="steps-work">
-      <Picture key={item.id} item={item} src={`${api}/api/share/image?id=${encodeURIComponent(item.id)}&v=${item.key}`} areas={[...item.areas, ...(info.videoAreas[item.video] ?? [])]} label={s.image} loupe={s.loupe} onArea={(area) => void cover([...own, area])} />
+      <Picture key={item.id} item={item} src={original ? `${api}/api/frame?id=${encodeURIComponent(item.id)}&v=${item.key}` : `${api}/api/share/image?id=${encodeURIComponent(item.id)}&v=${item.key}`} areas={[...item.areas, ...(info.videoAreas[item.video] ?? [])]} label={s.image} loupe={s.loupe} onArea={(area) => void cover([...own, area])} />
       <div className="hard-bar">{strip}{again}{create}</div>
     </div>
     <aside className="steps-question">
       <p>{s.progress(good + out, items.length)}</p>
-      <div><h2>{s.question}</h2><p>{s.why} {item.look.length > 0 && <strong>{s.look}</strong>}</p></div>
+      <div><h2>{item.replaced ? s.alike : s.question}</h2><p>{item.replaced ? s.alikeWhy : s.why} {item.look.length > 0 && <strong>{s.look}</strong>}</p></div>
+      <div className="segmented" role="group" aria-label={s.original}>
+        <button data-hint={s.shownHint} type="button" className={original ? '' : 'active'} aria-pressed={!original} onClick={(event) => compare(event, false)}>{s.shown}</button>
+        <button data-hint={s.originalHint} type="button" className={original ? 'active' : ''} aria-pressed={original} onClick={(event) => compare(event, true)}>{s.original}</button>
+      </div>
       <button data-hint={s.goodHint} type="button" className="primary-button" disabled={isWorking} onClick={() => void answer('good')}>{s.good} <kbd>Enter</kbd></button>
       <button data-hint={s.outHint} type="button" className="secondary-button" disabled={isWorking} onClick={() => void answer('out')}>{s.out} <kbd>0</kbd></button>
       <p>{s.cover}</p>
@@ -132,6 +162,7 @@ export default function ShareView({ trainer }: { trainer: Trainer }) {
         <button data-hint={s.videoHint} type="button" className={scope === 'video' ? 'active' : ''} aria-pressed={scope === 'video'} onClick={() => setScope('video')}>{s.video}</button>
       </div>
       <button data-hint={s.undoHint} type="button" className="secondary-button" disabled={!own.length || isWorking} onClick={() => void cover(own.slice(0, -1))}>{s.undo}</button>
+      {switches}
       {problem}
       <p className="hard-source">{item.videoName}</p>
     </aside>
