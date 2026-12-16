@@ -71,6 +71,29 @@ def install_directml_runtime(venv_python: Path) -> None:
         run_logged([str(venv_python), "-m", "pip", "install", "--force-reinstall", "--no-deps", "onnxruntime"])
 
 
+def install_cuda_runtime(venv_python: Path) -> None:
+    """With an NVIDIA card: swap onnxruntime for onnxruntime-gpu (same module name). Plain onnxruntime
+    only has the CPU, so imported ONNX models labeled on the processor (a tester saw it on an RTX 5070 Ti).
+    Same steps as install_directml_runtime; failure is not fatal."""
+    STATE.update(message=localized(
+        "Richte ONNX Runtime für die NVIDIA-Karte ein …",
+        "Setting up ONNX Runtime for the NVIDIA card …",
+        "Configurando ONNX Runtime para la tarjeta NVIDIA …",
+        "Configuration d’ONNX Runtime pour la carte NVIDIA …",
+    ))
+    try:
+        run_logged([str(venv_python), "-m", "pip", "uninstall", "-y", "onnxruntime"])
+        run_logged([str(venv_python), "-m", "pip", "install", "--force-reinstall", "--no-deps", "onnxruntime-gpu"])
+    except RuntimeError as error:
+        STATE.append_log(localized(
+            f"ONNX Runtime für NVIDIA ließ sich nicht einrichten, importierte Modelle laufen auf der CPU: {error}",
+            f"ONNX Runtime for NVIDIA could not be set up, imported models run on the CPU: {error}",
+            f"No se pudo configurar ONNX Runtime para NVIDIA, los modelos importados se ejecutan en la CPU: {error}",
+            f"ONNX Runtime pour NVIDIA n’a pas pu être configuré, les modèles importés s’exécutent sur le CPU : {error}",
+        ))
+        run_logged([str(venv_python), "-m", "pip", "install", "--force-reinstall", "--no-deps", "onnxruntime"])
+
+
 ONNXRUNTIME_DISTRIBUTIONS = ("onnxruntime", "onnxruntime-directml", "onnxruntime-gpu")
 
 

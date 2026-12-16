@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -56,6 +57,49 @@ def make_package(onnx_path: Path, output: Path, **overrides) -> None:
         "--input-size", str(overrides.get("input_size", 64)), "-o", str(output),
     ]
     subprocess.run(command, check=True, capture_output=True)
+
+
+class FakeRuntime:
+    def __init__(self, providers):
+        self.providers = providers
+        self.preloaded = False
+
+    def get_available_providers(self):
+        return list(self.providers)
+
+    def preload_dlls(self):
+        self.preloaded = True
+
+
+class DetectorProviderTests(unittest.TestCase):
+    """Imported models labeled on the processor although the tester had an NVIDIA card."""
+
+    def providers(self, available, device="cpu"):
+        runtime = FakeRuntime(available)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log), unittest.mock.patch.object(ml_worker, "detect_device", return_value=device):
+            chosen = ml_worker.detector_providers(runtime, "en")
+        return chosen, log.getvalue()
+
+    def test_uses_cuda_before_the_cpu(self):
+        chosen, log = self.providers(["TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"], "cuda")
+        self.assertEqual(chosen, ["CUDAExecutionProvider", "CPUExecutionProvider"])
+        self.assertEqual(log, "")
+
+    def test_uses_directml(self):
+        chosen, _ = self.providers(["DmlExecutionProvider", "CPUExecutionProvider"])
+        self.assertEqual(chosen, ["DmlExecutionProvider", "CPUExecutionProvider"])
+
+    def test_warns_when_the_nvidia_card_sits_idle(self):
+        chosen, log = self.providers(["AzureExecutionProvider", "CPUExecutionProvider"], "cuda")
+        self.assertEqual(chosen, ["CPUExecutionProvider"])
+        self.assertIn("onnxruntime-gpu", log)
+        self.assertIn("Set up ML", log)
+
+    def test_no_warning_without_a_graphics_card(self):
+        chosen, log = self.providers(["CPUExecutionProvider"])
+        self.assertEqual(chosen, ["CPUExecutionProvider"])
+        self.assertEqual(log, "")
 
 
 @unittest.skipUnless(HAS_ONNX, "onnx / onnxruntime / Pillow are not installed")

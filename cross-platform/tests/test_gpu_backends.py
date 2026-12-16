@@ -196,6 +196,24 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(commands[0][-3:], ["uninstall", "-y", "onnxruntime"])
         self.assertEqual(commands[1][-4:], ["install", "--force-reinstall", "--no-deps", "onnxruntime-directml"])
 
+    def test_cuda_replaces_onnxruntime(self):
+        commands: list[list[str]] = []
+        with mock.patch.object(gpu_jobs, "run_logged", side_effect=commands.append):
+            gpu_jobs.install_cuda_runtime(Path("python"))
+        self.assertEqual(commands[0][-3:], ["uninstall", "-y", "onnxruntime"])
+        self.assertEqual(commands[1][-4:], ["install", "--force-reinstall", "--no-deps", "onnxruntime-gpu"])
+
+    def test_failed_cuda_install_restores_onnxruntime(self):
+        commands: list[list[str]] = []
+
+        def run(command):
+            commands.append(command)
+            if command[-1] == "onnxruntime-gpu":
+                raise RuntimeError("no matching distribution")
+        with mock.patch.object(gpu_jobs, "run_logged", side_effect=run):
+            gpu_jobs.install_cuda_runtime(Path("python"))
+        self.assertEqual(commands[-1][-1], "onnxruntime")
+
     def test_failed_directml_install_restores_onnxruntime(self):
         commands: list[list[str]] = []
 

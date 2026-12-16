@@ -42,6 +42,7 @@ from gpu_jobs import (  # standard library only: AMD setup, card test, diagnosis
     gpu_report_text,
     gpu_status,
     gpu_test_action,
+    install_cuda_runtime,
     install_directml_runtime,
     record_job_failure,
     rocm_setup_action,
@@ -2244,6 +2245,7 @@ def ml_action(action: str, payload: dict) -> None:
                 install_directml_runtime(venv_python)
             if gpu_name:
                 ensure_cuda_torch(venv_python)  # an NVIDIA card was found and CUDA asked for
+                install_cuda_runtime(venv_python)
             ensure_torch_importable(venv_python)
             # The accelerator label (see non_apple_accelerator()) is cached
             # per venv path - a re-run of setup (e.g. retrying with CUDA

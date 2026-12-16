@@ -515,6 +515,41 @@ class OnnxDetections:
 IGNORED_CLASS = "-"
 
 
+# Graphics cards an imported ONNX detector may use, best first. TensorRT is left out: it builds an
+# engine for minutes before the first picture. DirectML is only installed after the user said yes.
+DETECTOR_GPU_PROVIDERS = ("CUDAExecutionProvider", "DmlExecutionProvider")
+
+
+def detector_providers(onnxruntime: Any, language: str) -> list[str]:
+    """GPU provider (if any) plus the CPU. onnxruntime-gpu needs the CUDA and cuDNN libraries that
+    came with PyTorch: importing torch loads them (a tester measured it that way on Windows), and
+    without torch onnxruntime's own preload_dlls() (1.21 and later) looks for them."""
+    available = onnxruntime.get_available_providers()
+    gpu = [name for name in DETECTOR_GPU_PROVIDERS if name in available]
+    if "CUDAExecutionProvider" in gpu:
+        try:
+            import torch  # noqa: F401
+        except Exception:  # noqa: BLE001 - no torch: let onnxruntime search
+            try:
+                onnxruntime.preload_dlls()
+            except Exception:  # noqa: BLE001 - older onnxruntime; the session then says what is missing
+                pass
+    elif detect_device() == "cuda":
+        warn_detector_on_cpu(language, "onnxruntime-gpu")
+    return [*gpu, "CPUExecutionProvider"]
+
+
+def warn_detector_on_cpu(language: str, wanted: str) -> None:
+    """A tester only noticed through slowness that an NVIDIA card sat idle. Say it in the log."""
+    print(localized(
+        language,
+        f"Achtung: Das importierte Modell läuft auf dem Prozessor, obwohl eine Grafikkarte da ist ({wanted} fehlt oder lädt nicht). Wähle „ML einrichten“ erneut, dann wird es deutlich schneller.",
+        f"Note: the imported model runs on the processor although there is a graphics card ({wanted} is missing or does not load). Select “Set up ML” again to make it much faster.",
+        f"Atención: el modelo importado se ejecuta en el procesador aunque hay una tarjeta gráfica ({wanted} falta o no carga). Vuelve a elegir «Configurar ML» para que sea mucho más rápido.",
+        f"Attention : le modèle importé s’exécute sur le processeur alors qu’il y a une carte graphique ({wanted} manque ou ne se charge pas). Choisis à nouveau « Configurer le ML » pour qu’il soit bien plus rapide.",
+    ), file=sys.stderr, flush=True)
+
+
 class OnnxYoloModel:
     """Inference-only detector for an exported Ultralytics-style YOLO ONNX model with
     NMS built into the graph (output 1 x N x 6: x1, y1, x2, y2, confidence, class id).
@@ -534,9 +569,10 @@ class OnnxYoloModel:
                 "onnxruntime is not installed. Select “Set up ML” in the app first.",
             )) from error
         self.np = numpy
-        available = onnxruntime.get_available_providers()
-        providers = [name for name in ("CUDAExecutionProvider", "CPUExecutionProvider") if name in available] or available
+        providers = detector_providers(onnxruntime, language)
         self.session = onnxruntime.InferenceSession(str(weights_path), providers=providers)
+        if self.session.get_providers()[0] == "CPUExecutionProvider" and providers[0] != "CPUExecutionProvider":
+            warn_detector_on_cpu(language, providers[0])
         self.class_names = class_names
         self.input_name = self.session.get_inputs()[0].name
         shape = self.session.get_inputs()[0].shape
