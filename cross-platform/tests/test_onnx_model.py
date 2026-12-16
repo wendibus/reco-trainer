@@ -33,6 +33,11 @@ try:
     HAS_ONNX = True
 except ImportError:
     HAS_ONNX = False
+try:
+    from PIL import Image
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
 
 
 def write_constant_detector(path: Path, size: int, rows: list[list[float]]) -> None:
@@ -100,6 +105,53 @@ class DetectorProviderTests(unittest.TestCase):
         chosen, log = self.providers(["CPUExecutionProvider"])
         self.assertEqual(chosen, ["CPUExecutionProvider"])
         self.assertEqual(log, "")
+
+
+class SizedDetector:
+    """Looks at `input_size` pixels and finds nothing; counts the pictures it gets."""
+
+    def __init__(self, input_size=None, resolution=None):
+        if input_size is not None:
+            self.input_size = input_size
+        if resolution is not None:
+            self.model = argparse.Namespace(resolution=resolution)
+        self.sizes = []
+
+    def predict(self, paths, threshold):
+        from PIL import Image
+        with Image.open(paths[0]) as picture:
+            self.sizes.append(picture.size)
+        return ml_worker.OnnxDetections([], [], [], [])
+
+
+class DetectorTileTests(unittest.TestCase):
+    """A 1920-pixel YOLO got 672 tiles blown up three times and found many false balls."""
+
+    def test_tile_is_never_smaller_than_what_the_model_looks_at(self):
+        self.assertEqual(ml_worker.detector_tile(SizedDetector(input_size=1920)), 1920)
+        self.assertEqual(ml_worker.detector_tile(SizedDetector(resolution=704)), 704)
+
+    def test_small_models_keep_the_measured_tile(self):
+        self.assertEqual(ml_worker.detector_tile(SizedDetector(resolution=512)), 672)
+        self.assertEqual(ml_worker.detector_tile(SizedDetector(input_size=640)), 672)
+        self.assertEqual(ml_worker.detector_tile(SizedDetector()), 672)
+
+    @unittest.skipUnless(HAS_PIL, "Pillow is not installed")
+    def test_labeling_uses_the_tile_of_the_model(self):
+        picture = Image.new("RGB", (3840, 2880))
+        with tempfile.TemporaryDirectory() as folder:
+            for model, largest, looks in ((SizedDetector(input_size=1920), (1920, 1920), 7), (SizedDetector(resolution=512), (672, 672), 49)):
+                ml_worker.detect_in_tiles(model, picture, {"ball": "ball"}, {"ball": 0.35}, Path(folder))
+                self.assertEqual(model.sizes[0], (3840, 2880))
+                self.assertEqual(max(model.sizes[1:]), largest)
+                self.assertEqual(len(model.sizes), looks)  # the whole picture and its tiles
+
+    @unittest.skipUnless(HAS_PIL, "Pillow is not installed")
+    def test_no_second_look_when_one_tile_is_the_whole_picture(self):
+        model = SizedDetector(input_size=1920)
+        with tempfile.TemporaryDirectory() as folder:
+            ml_worker.detect_in_tiles(model, Image.new("RGB", (1600, 900)), {"ball": "ball"}, {"ball": 0.35}, Path(folder))
+        self.assertEqual(model.sizes, [(1600, 900)])
 
 
 @unittest.skipUnless(HAS_ONNX, "onnx / onnxruntime / Pillow are not installed")

@@ -2370,6 +2370,23 @@ def referees_by_clothing(path: Path, boxes: list[dict[str, Any]], matches: Calla
     return len(found)
 
 
+def detector_tile(model: Any) -> int:
+    """Tile size for labeling with this model: DETECTOR_TILE, but never smaller than the picture the
+    model looks at. A smaller tile is only blown up: an imported YOLO at 1920 pixels saw 672 tiles at
+    almost three times their size and found 87 false balls on a tester's 200 pictures, 15 in its own
+    1920 tiles (79 and 71 of 94 balls found)."""
+    import sam3_labeler
+
+    size = getattr(model, "input_size", None)
+    if size is None:
+        size = getattr(getattr(model, "model", None), "resolution", None)  # RF-DETR
+    try:
+        size = int(size)
+    except (TypeError, ValueError):
+        size = 0
+    return max(sam3_labeler.DETECTOR_TILE, size)
+
+
 def detect_in_tiles(model: Any, image: Any, names_to_category: dict[str, str], thresholds: dict[str, float], folder: Path, whole: Path | None = None) -> list[tuple[tuple[float, float, float, float], float, str]]:
     """Detections of the classes in `thresholds` as [(corners, score, class)]. The detector shrinks every image
     to a few hundred pixels: on a wide one a ball is gone then, so it also looks at tiles. whole: a file that
@@ -2378,7 +2395,9 @@ def detect_in_tiles(model: Any, image: Any, names_to_category: dict[str, str], t
 
     width, height = image.size
     seen: dict[str, list[tuple[tuple[float, float, float, float], float]]] = {}
-    tiles = sam3_labeler.tiles(width, height, sam3_labeler.DETECTOR_TILE) if max(width, height) > sam3_labeler.TILE_ABOVE else []
+    tiles = sam3_labeler.tiles(width, height, detector_tile(model)) if max(width, height) > sam3_labeler.TILE_ABOVE else []
+    if tiles == [(0, 0, width, height)]:
+        tiles = []  # the model looks at the whole picture at full size anyway
     for window in [None, *tiles]:
         left, top = window[:2] if window else (0, 0)
         path = whole

@@ -57,6 +57,8 @@
   a ball of a 3840x1040 video is about 3x11 pixels. Measured on 16 held-out pictures with 32 balls: ball AP50 0.16 before, 0.60 with tiles
   (1008), 0.79 when detecting in 672 tiles (`DETECTOR_TILE`, used by labeling). Training in 672 tiles was no better and slower; folding the
   panorama into two halves on top of each other did not help. Whole panorama only: 0.06 before, 0.21 with tiles.
+  A model that looks at more pixels than 672 gets tiles of its own input size (`detector_tile`): a tester's YOLO at 1920 found
+  79 of 94 balls with 87 false boxes in 672 tiles, 71 with 15 false in 1920 tiles.
   `trainingSummary.tiled` marks such models: their stored scores are not comparable with untiled ones, so `promote_if_better` measures both.
 - Measured as Reco sees it, two 10 s stretches of one match, RF-DETR small, 25 epochs, 59 camera images: trained whole only the ball was
   never followed; trained with tiles 43-51 % of the time, all 28 samples looked at were the ball. Trained with tiles on panoramas 77-81 %,
