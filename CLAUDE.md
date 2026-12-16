@@ -65,7 +65,8 @@
   but 8 of 28 samples were no ball. YOLO26 small at 1280 was no better on 31 held-out balls.
 - Models are compared on what Reco would see (`run_benchmark_pass`, `camera_views`): whole camera pictures; a panorama (wider than 2.4)
   is taken in parts shaped like camera pictures. The Reco export of a panorama project is built for 16:9, not for the panorama.
-- Tools in the new interface: `CompareModels` (one button freezes the checked test images and compares) and `RecoView`. The old
+- Tools in the new interface: `CompareModels` (one button freezes the checked test images and compares; ball and puck are also counted by
+  centre distance and by size, `small_object_check`, because IoU 0.5 fails boxes of a few pixels) and `RecoView`. The old
   `BenchmarkPanel` and `BallTrackingPlayer` stay for the old interface; tracking logic is shared in `useBallTracking`. Augmentation Studio is unchanged.
 - Field editor: "hide players" (`/api/clear-view`, `clear_view.py`, pictures in `field_detect.py`) is the median of project images of the
   video with known boxes left out, or of moments read from the video when there are few; kept in `.runtime/clear-view`. A moving camera is

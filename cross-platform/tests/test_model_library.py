@@ -72,6 +72,38 @@ class BenchmarkMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(metrics["mAP50"], 1.0)
         self.assertAlmostEqual(metrics["meanIoU"], 1.0)
 
+    def test_small_balls_are_counted_by_centre_and_by_size(self):
+        def ball(frame, x, y, size):
+            return {"category": "ball", "x": x, "y": y, "width": size, "height": size}
+        frames = [
+            {"id": "a", "annotations": [ball("a", 100, 100, 8), ball("a", 300, 100, 14)]},
+            {"id": "b", "annotations": [ball("b", 100, 100, 20), ball("b", 500, 500, 30), {"category": "player", "x": 0, "y": 0, "width": 50, "height": 90}]},
+        ]
+        predictions = [
+            # 3 pixels off: IoU about 0.3, but it is the ball
+            {"frameID": "a", "category": "ball", "confidence": 0.9, "box": [103, 103, 111, 111]},
+            {"frameID": "a", "category": "ball", "confidence": 0.8, "box": [700, 700, 710, 710]},  # nothing there
+            {"frameID": "b", "category": "ball", "confidence": 0.6, "box": [101, 101, 121, 121]},
+            {"frameID": "b", "category": "ball", "confidence": 0.55, "box": [102, 99, 122, 119]},  # the same ball again
+            {"frameID": "b", "category": "ball", "confidence": 0.4, "box": [500, 500, 530, 530]},
+            {"frameID": "a", "category": "ball", "confidence": 0.1, "box": [300, 100, 314, 114]},  # below every level
+        ]
+        self.assertEqual(ml_worker.evaluate_predictions(frames, predictions[:1], ["ball"])["truePositives"], 0)
+        check = ml_worker.small_object_check(frames, predictions, ["ball", "player"], 0.05)
+        self.assertEqual(list(check), ["ball"])
+        ball_check = check["ball"]
+        self.assertEqual(ball_check["groundTruth"], 4)
+        self.assertEqual(ball_check["groundTruthBySize"], [1, 1, 1, 1])
+        self.assertEqual([level["threshold"] for level in ball_check["levels"]], [0.35, 0.5, 0.7])
+        self.assertEqual(ball_check["levels"][0], {"threshold": 0.35, "found": 3, "falsePositives": 2, "foundBySize": [1, 0, 1, 1]})
+        self.assertEqual(ball_check["levels"][1]["found"], 2)
+        self.assertEqual(ball_check["levels"][2], {"threshold": 0.7, "found": 1, "falsePositives": 1, "foundBySize": [1, 0, 0, 0]})
+
+    def test_small_object_levels_never_go_below_the_comparison_threshold(self):
+        frames = [{"id": "a", "annotations": [{"category": "puck", "x": 0, "y": 0, "width": 10, "height": 10}]}]
+        check = ml_worker.small_object_check(frames, [], ["puck"], 0.6)
+        self.assertEqual([level["threshold"] for level in check["puck"]["levels"]], [0.6, 0.7])
+
     def test_average_precision_of_perfectly_ranked_detections_is_one(self):
         ap = ml_worker.average_precision([1 / 3, 2 / 3, 1.0], [1.0, 1.0, 1.0])
         self.assertAlmostEqual(ap, 1.0)

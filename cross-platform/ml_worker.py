@@ -946,6 +946,65 @@ def average_precision(recalls: list[float], precisions: list[float]) -> float:
     )
 
 
+# Ball heights in pixels of the source picture where the comparison splits its count, as a tester did.
+SMALL_OBJECT_SIZES = (12, 16, 24)
+SMALL_OBJECT_LEVELS = (0.35, 0.5, 0.7)
+
+
+def small_object_check(
+    ground_truth_frames: list[dict[str, Any]],
+    predictions: list[dict[str, Any]],
+    classes: list[str],
+    lowest: float,
+) -> dict[str, Any]:
+    """Found, false and found by size for the ball or puck, at a few confidence levels.
+
+    A box of a few pixels that is off by two pixels fails the IoU 0.5 of evaluate_predictions, although
+    it found the ball. Here a find counts when its centre lies within one ball size of the label's
+    centre (each label found at most once, most confident first)."""
+    report: dict[str, Any] = {}
+    levels = sorted({max(lowest, level) for level in SMALL_OBJECT_LEVELS})
+    for category in [name for name in classes if name in {"ball", "puck"}]:
+        truth = [
+            (str(frame.get("id")), float(item.get("x", 0)) + float(item.get("width", 0)) / 2, float(item.get("y", 0)) + float(item.get("height", 0)) / 2,
+             max(float(item.get("width", 0)), float(item.get("height", 0)), 1.0), float(item.get("height", 0)))
+            for frame in ground_truth_frames for item in frame.get("annotations", []) if item.get("category") == category
+        ]
+        if not truth:
+            continue
+
+        def size_bin(height: float) -> int:
+            return sum(height >= edge for edge in SMALL_OBJECT_SIZES)
+
+        totals = [0] * (len(SMALL_OBJECT_SIZES) + 1)
+        for *_rest, height in truth:
+            totals[size_bin(height)] += 1
+        rows = []
+        mine = sorted((item for item in predictions if item.get("category") == category), key=lambda item: -float(item.get("confidence", 0)))
+        for level in levels:
+            used: set[int] = set()
+            found_by_size = [0] * len(totals)
+            false = 0
+            for item in mine:
+                if float(item.get("confidence", 0)) < level:
+                    break
+                x1, y1, x2, y2 = (float(value) for value in item.get("box", [0, 0, 0, 0]))
+                cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+                hit = min(
+                    (index for index, (frame_id, tx, ty, size, _height) in enumerate(truth)
+                     if index not in used and frame_id == str(item.get("frameID")) and math.hypot(cx - tx, cy - ty) <= size),
+                    key=lambda index: math.hypot(cx - truth[index][1], cy - truth[index][2]), default=None,
+                )
+                if hit is None:
+                    false += 1
+                else:
+                    used.add(hit)
+                    found_by_size[size_bin(truth[hit][4])] += 1
+            rows.append({"threshold": round(level, 2), "found": sum(found_by_size), "falsePositives": false, "foundBySize": found_by_size})
+        report[category] = {"groundTruth": len(truth), "sizeEdges": list(SMALL_OBJECT_SIZES), "groundTruthBySize": totals, "levels": rows}
+    return report
+
+
 def evaluate_predictions(
     ground_truth_frames: list[dict[str, Any]],
     predictions: list[dict[str, Any]],
@@ -1263,7 +1322,7 @@ def benchmark(args: argparse.Namespace) -> None:
                     project_root, package_id, args.language,
                 )
             metrics = evaluate_predictions(frames, predictions, classes)
-            result = {"packageID": package_id, "modelSize": manifest.get("modelSize"), "classes": sorted(package_classes), "status": "completed", "metrics": metrics, "predictionCount": len(predictions), "totalSeconds": time.perf_counter() - started, "meanLatencyMs": 1000.0 * inference_seconds / max(len(frames), 1)}
+            result = {"packageID": package_id, "modelSize": manifest.get("modelSize"), "classes": sorted(package_classes), "status": "completed", "metrics": metrics, "smallObjects": small_object_check(frames, predictions, classes, threshold), "predictionCount": len(predictions), "totalSeconds": time.perf_counter() - started, "meanLatencyMs": 1000.0 * inference_seconds / max(len(frames), 1)}
             atomic_json(run_dir / f"{package_id}.predictions.json", {"schemaVersion": 1, "packageID": package_id, "datasetID": ground_truth.get("datasetID"), "threshold": threshold, "predictions": predictions})
         except Exception as error:
             result = {"packageID": package_id, "modelSize": manifest.get("modelSize"), "classes": sorted(str(item) for item in manifest.get("classes", [])), "status": "failed", "error": str(error), "totalSeconds": time.perf_counter() - started}

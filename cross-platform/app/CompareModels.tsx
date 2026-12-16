@@ -16,6 +16,7 @@ const text = {
     classes: 'Nach Klasse', classesHint: 'Höher ist besser. Gefundene, übersehene und falsche Boxen zählen mit. Der beste Wert ist hervorgehoben.', class: 'Klasse',
     combine: 'Die Stärken verbinden', combineHint: 'Ein kombiniertes Modell nimmt für jede Klasse das Modell, das sie am besten erkennt. Es rechnet dafür länger, weil mehrere Modelle laufen.', combineSame: 'Wähle mindestens zwei verschiedene Modelle.', name: 'Name', create: 'Kombiniertes Modell erstellen',
     counted: (n: number) => `Gezählt wird ab ${n} % Sicherheit. Je höher die Schwelle, desto weniger Fehlalarme, aber auch weniger Funde.`,
+    sizes: (name: string) => `${name} nach Größe`, sizesHint: 'Ein Fund zählt, wenn die Mitte der Box höchstens eine Ballgröße von deiner Box entfernt ist. So zählt auch eine knapp verschobene Box bei einem kleinen Ball. Kleine Bälle sind am schwersten.', level: (n: number) => `ab ${n} %`, levelHint: (n: number) => `Nur Boxen ab ${n} % Sicherheit zählen.`, under: (n: number) => `unter ${n} px`, band: (a: number, b: number) => `${a}–${b} px`, over: (n: number) => `ab ${n} px`, foundAll: 'Gefunden', wrong: 'Fehlalarme',
     details: 'Alle Messwerte', model: 'Modell', threshold: 'Mindestsicherheit', thresholdHint: 'Boxen unter diesem Wert zählen im Vergleich nicht. Niedrig findet mehr, bringt aber mehr Fehlalarme.',
   },
   en: {
@@ -28,6 +29,7 @@ const text = {
     classes: 'By class', classesHint: 'Higher is better. Found, missed and wrong boxes all count. The best value is highlighted.', class: 'Class',
     combine: 'Combine the strengths', combineHint: 'A combined model uses, for each class, the model that recognises it best. It takes longer because several models run.', combineSame: 'Choose at least two different models.', name: 'Name', create: 'Create combined model',
     counted: (n: number) => `Counted from ${n}% confidence. A higher threshold means fewer false alarms, but also fewer finds.`,
+    sizes: (name: string) => `${name} by size`, sizesHint: 'A find counts when the centre of the box is at most one ball size away from your box. So a slightly shifted box on a small ball counts too. Small balls are the hardest.', level: (n: number) => `from ${n}%`, levelHint: (n: number) => `Only boxes from ${n}% confidence count.`, under: (n: number) => `under ${n} px`, band: (a: number, b: number) => `${a}–${b} px`, over: (n: number) => `${n} px and more`, foundAll: 'Found', wrong: 'False alarms',
     details: 'All measurements', model: 'Model', threshold: 'Minimum confidence', thresholdHint: 'Boxes below this value do not count in the comparison. A low value finds more but brings more false alarms.',
   },
   es: {
@@ -40,6 +42,7 @@ const text = {
     classes: 'Por clase', classesHint: 'Más alto es mejor. Cuentan los cuadros encontrados, omitidos y erróneos. El mejor valor está resaltado.', class: 'Clase',
     combine: 'Unir los puntos fuertes', combineHint: 'Un modelo combinado usa para cada clase el modelo que mejor la reconoce. Tarda más porque se ejecutan varios modelos.', combineSame: 'Elige al menos dos modelos distintos.', name: 'Nombre', create: 'Crear modelo combinado',
     counted: (n: number) => `Se cuenta a partir de un ${n} % de confianza. Un umbral más alto da menos falsas alarmas, pero también menos aciertos.`,
+    sizes: (name: string) => `${name} por tamaño`, sizesHint: 'Un hallazgo cuenta si el centro del cuadro está como mucho a un tamaño de balón de tu cuadro. Así también cuenta un cuadro algo desplazado en un balón pequeño. Los balones pequeños son los más difíciles.', level: (n: number) => `desde ${n} %`, levelHint: (n: number) => `Solo cuentan los cuadros desde un ${n} % de confianza.`, under: (n: number) => `menos de ${n} px`, band: (a: number, b: number) => `${a}–${b} px`, over: (n: number) => `${n} px o más`, foundAll: 'Encontrados', wrong: 'Falsas alarmas',
     details: 'Todas las mediciones', model: 'Modelo', threshold: 'Confianza mínima', thresholdHint: 'Los cuadros por debajo de este valor no cuentan. Un valor bajo encuentra más, pero con más falsas alarmas.',
   },
   fr: {
@@ -52,6 +55,7 @@ const text = {
     classes: 'Par classe', classesHint: 'Plus c’est haut, mieux c’est. Les boîtes trouvées, manquées et fausses comptent. La meilleure valeur est mise en évidence.', class: 'Classe',
     combine: 'Réunir les points forts', combineHint: 'Un modèle combiné prend pour chaque classe le modèle qui la reconnaît le mieux. Il est plus lent, car plusieurs modèles tournent.', combineSame: 'Choisis au moins deux modèles différents.', name: 'Nom', create: 'Créer le modèle combiné',
     counted: (n: number) => `Compté à partir de ${n} % de confiance. Un seuil plus élevé donne moins de fausses alertes, mais aussi moins de trouvailles.`,
+    sizes: (name: string) => `${name} par taille`, sizesHint: 'Une trouvaille compte si le centre de la boîte est au plus à une taille de ballon de ta boîte. Une boîte un peu décalée sur un petit ballon compte donc aussi. Les petits ballons sont les plus difficiles.', level: (n: number) => `dès ${n} %`, levelHint: (n: number) => `Seules les boîtes dès ${n} % de confiance comptent.`, under: (n: number) => `moins de ${n} px`, band: (a: number, b: number) => `${a}–${b} px`, over: (n: number) => `${n} px et plus`, foundAll: 'Trouvés', wrong: 'Fausses alertes',
     details: 'Toutes les mesures', model: 'Modèle', threshold: 'Confiance minimale', thresholdHint: 'Les boîtes sous cette valeur ne comptent pas. Une valeur basse trouve plus, avec plus de fausses alertes.',
   },
 } satisfies Record<Language, unknown>;
@@ -65,6 +69,7 @@ export default function CompareModels({ trainer, go }: StepProps) {
   const [error, setError] = useState<string | null>(null);
   const [overrides, setOverrides] = useState<Record<string, string>>({});
   const [name, setName] = useState('');
+  const [level, setLevel] = useState(0);
 
   const packages = worker?.modelLibrary?.packages ?? [];
   const models = packages.filter((model) => model.sport === (worker?.sport ?? sport));
@@ -77,6 +82,14 @@ export default function CompareModels({ trainer, go }: StepProps) {
   const untested = report ? models.filter((model) => !results.some((result) => result.packageID === model.packageID)).length : 0;
   const nameOf = (id: string) => packages.find((model) => model.packageID === id)?.displayName || id;
   const winner = results.find((result) => result.rank === 1);
+  // Ball or puck by size, for the models that have it (comparisons from before do not).
+  const small = Object.keys(tested.find((result) => result.smallObjects)?.smallObjects ?? {}).map((category) => {
+    const rows = tested.filter((result) => result.smallObjects?.[category]);
+    const first = rows[0].smallObjects![category];
+    const edges = first.sizeEdges;
+    const bands = [s.under(edges[0]), ...edges.slice(1).map((edge, index) => s.band(edges[index], edge)), s.over(edges[edges.length - 1])];
+    return { category, rows, first, bands, levels: first.levels.map((entry) => entry.threshold) };
+  });
 
   async function act(work: () => Promise<unknown>) {
     setError(null);
@@ -133,6 +146,14 @@ export default function CompareModels({ trainer, go }: StepProps) {
           </form>
         </section>
       </>}
+      {report && !stale && small.map(({ category, rows, first, bands, levels }) => {
+        const at = Math.min(level, levels.length - 1);
+        return <section key={category} className="steps-panel"><h3>{s.sizes(categoryName(category))}</h3><p>{s.sizesHint}</p>
+          {levels.length > 1 && <div className="segmented steps-tabs" role="group">{levels.map((value, index) => <button key={value} data-hint={s.levelHint(Math.round(value * 100))} type="button" className={index === at ? 'active' : ''} aria-pressed={index === at} onClick={() => setLevel(index)}>{s.level(Math.round(value * 100))}</button>)}</div>}
+          <div className="ranking-scroll"><table className="compare-table"><thead><tr><th>{s.model}</th>{bands.map((band, index) => <th key={band}>{band} ({first.groundTruthBySize[index]})</th>)}<th>{s.foundAll} ({first.groundTruth})</th><th>{s.wrong}</th></tr></thead>
+            <tbody>{rows.map((result) => { const entry = result.smallObjects![category].levels[at]; return <tr key={result.packageID}><th scope="row">{nameOf(result.packageID)}</th>{entry.foundBySize.map((count, index) => <td key={index}>{count}</td>)}<td>{entry.found}</td><td>{entry.falsePositives}</td></tr>; })}</tbody></table></div>
+        </section>;
+      })}
       <details className="steps-advanced"><summary>{s.details}</summary>
         <label className="steps-field">{s.threshold}<input type="range" min="0.01" max="0.5" step="0.01" value={threshold} onChange={(event) => setThreshold(Number(event.target.value))} /><span>{Math.round(threshold * 100)} %</span></label>
         <p>{s.thresholdHint}</p>

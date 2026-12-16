@@ -181,10 +181,20 @@ try {
   await page.getByRole('button', { name: 'Compare', exact: true }).click();
   for (let i = 0; i < 20 && calls.length < 2; i += 1) await page.waitForTimeout(100);
   assert.deepEqual(calls.map(([path]) => path), ['/api/benchmark-ground-truth', '/api/benchmark']);
+  const small = (found, wrong) => ({ ball: { groundTruth: 5, sizeEdges: [12, 16, 24], groundTruthBySize: [2, 1, 1, 1], levels: [{ threshold: .35, found, falsePositives: wrong, foundBySize: [found - 3, 1, 1, 1] }, { threshold: .5, found: 3, falsePositives: 1, foundBySize: [0, 1, 1, 1] }, { threshold: .7, found: 2, falsePositives: 0, foundBySize: [0, 0, 1, 1] }] } });
   const scores = (ball, player) => ({ qualityScore: 50, mAP50: .5, precision: .5, recall: .5, f1: .5, meanIoU: .5, truePositives: 5, falsePositives: 1, falseNegatives: 5, perClass: { ball: { ap50: ball, groundTruth: 5, truePositives: 2, recall: .4 }, player: { ap50: player, groundTruth: 5, truePositives: 3, recall: .6 } } });
-  state.benchmark = { groundTruth: { frameCount: 1, annotationCount: 1, classes: ['ball', 'player'], datasetID: 'd' }, latest: { datasetID: 'd', matchesGroundTruth: true, frameCount: 1, annotationCount: 1, modelCount: 2, successfulModelCount: 2, threshold: .05, device: 'cpu', rankingMethod: '', classes: ['ball', 'player'], results: [{ rank: 1, packageID: 'm2', status: 'completed', metrics: scores(.9, .2), meanLatencyMs: 12 }, { rank: 2, packageID: 'm1', status: 'completed', metrics: scores(.1, .8) }] } };
+  state.benchmark = { groundTruth: { frameCount: 1, annotationCount: 1, classes: ['ball', 'player'], datasetID: 'd' }, latest: { datasetID: 'd', matchesGroundTruth: true, frameCount: 1, annotationCount: 1, modelCount: 2, successfulModelCount: 2, threshold: .05, device: 'cpu', rankingMethod: '', classes: ['ball', 'player'], results: [{ rank: 1, packageID: 'm2', status: 'completed', metrics: scores(.9, .2), smallObjects: small(5, 9), meanLatencyMs: 12 }, { rank: 2, packageID: 'm1', status: 'completed', metrics: scores(.1, .8), smallObjects: small(4, 2) }] } };
   await page.reload(); await openCompare();
   await page.getByRole('heading', { name: '“M2” does best' }).waitFor();
+  // Balls by size, counted by centre distance, at three confidence levels.
+  const sizes = page.locator('section', { has: page.getByRole('heading', { name: 'Ball by size' }) });
+  const sizeRow = async (name) => (await sizes.getByRole('row', { name: new RegExp(`^${name}`) }).getByRole('cell').allTextContents());
+  assert.deepEqual(await sizes.getByRole('columnheader').allTextContents(), ['Model', 'under 12 px (2)', '12–16 px (1)', '16–24 px (1)', '24 px and more (1)', 'Found (5)', 'False alarms']);
+  assert.deepEqual(await sizeRow('M2'), ['2', '1', '1', '1', '5', '9']);
+  await sizes.getByRole('button', { name: 'from 70%' }).click();
+  assert.deepEqual(await sizeRow('M2'), ['0', '0', '1', '1', '2', '0']);
+  assert.equal(await sizes.getByRole('button', { name: 'from 70%' }).getAttribute('aria-pressed'), 'true');
+  if (process.env.SHOT) { await page.mouse.move(0, 0); await page.waitForTimeout(400); await page.screenshot({ path: process.env.SHOT }); }
   await page.locator('.compare-list').getByRole('button', { name: 'Use' }).click();
   await page.getByRole('button', { name: 'Create combined model' }).click();
   for (let i = 0; i < 20 && calls.length < 4; i += 1) await page.waitForTimeout(100);

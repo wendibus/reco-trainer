@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { hintText } from './hints';
+import type { SmallObjects } from './useTrainer';
 
 type Language = 'de' | 'en' | 'es' | 'fr';
 type GroundTruth = { createdAt?: string; datasetID?: string; sport?: string; frameCount: number; annotationCount: number; classes: string[] };
 type PerClassMetrics = { groundTruth: number; predictions: number; truePositives: number; falsePositives: number; falseNegatives: number; precision: number; recall: number; f1: number; ap50: number; meanIoU: number };
 type Metrics = { qualityScore: number; mAP50: number; precision: number; recall: number; f1: number; meanIoU: number; truePositives: number; falsePositives: number; falseNegatives: number; perClass?: Record<string, PerClassMetrics> };
-export type Result = { rank?: number | null; packageID: string; modelSize?: string; status: string; metrics?: Metrics; meanLatencyMs?: number; error?: string };
+export type Result = { rank?: number | null; packageID: string; modelSize?: string; status: string; metrics?: Metrics; smallObjects?: Record<string, SmallObjects>; meanLatencyMs?: number; error?: string };
 type Report = { createdAt?: string; runID?: string; datasetID?: string; matchesGroundTruth?: boolean; frameCount: number; annotationCount: number; modelCount: number; successfulModelCount: number; threshold: number; device: string; rankingMethod: string; classes: string[]; results: Result[] };
 type ModelPackage = { packageID: string; sport: string; modelSize: string; classes: string[] };
 
