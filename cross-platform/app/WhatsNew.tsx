@@ -8,6 +8,35 @@ type Item = { title: string; text: string };
  *  number in the header opens it again. Add the next version's entry at the top. */
 export const WHATS_NEW: { version: string; items: Record<Language, Item[]> }[] = [
   {
+    version: '0.39.0',
+    items: {
+      de: [
+        { title: 'Importierte Modelle auf der Grafikkarte', text: 'Mit einer NVIDIA-Karte richtet „ML einrichten“ jetzt ONNX Runtime für die Karte ein, mit AMD oder Intel wird DirectML genutzt. Wähle „ML einrichten“ einmal erneut. Läuft ein Modell trotzdem auf dem Prozessor, steht das im Protokoll.' },
+        { title: 'Weniger falsche Bälle beim Labeln', text: 'Ein Modell, das große Bilder ansieht (zum Beispiel YOLO mit 1920 Pixeln), bekommt beim Labeln Ausschnitte in seiner eigenen Größe statt vergrößerter kleiner Ausschnitte. Das bringt weniger falsche Boxen und geht schneller.' },
+        { title: 'Ball nach Größe', text: '„Modelle vergleichen“ zeigt, wie viele kleine, mittlere und große Bälle jedes Modell findet und wie viele Fehlalarme es hat, ab 35, 50 und 70 % Sicherheit.' },
+        { title: 'Keine echten Namen und Gesichter in FLUX-Bildern', text: 'Beim Weitergeben sieht FLUX keine Trikotschrift und keine Nummern mehr. Nahe Köpfe werden ganz neu gemalt.' },
+      ],
+      en: [
+        { title: 'Imported models on the graphics card', text: 'With an NVIDIA card, “Set up ML” now sets up ONNX Runtime for the card; with AMD or Intel, DirectML is used. Select “Set up ML” once more. If a model still runs on the processor, the log says so.' },
+        { title: 'Fewer false balls when labeling', text: 'A model that looks at large images (for example YOLO at 1920 pixels) gets sections of its own size when labeling, instead of small sections blown up. That means fewer false boxes, and it is faster.' },
+        { title: 'Ball by size', text: '“Compare models” shows how many small, medium and large balls each model finds and how many false alarms it has, from 35, 50 and 70% confidence.' },
+        { title: 'No real names or faces in FLUX images', text: 'When sharing, FLUX no longer sees shirt writing or numbers. Near heads are painted from scratch.' },
+      ],
+      es: [
+        { title: 'Modelos importados en la tarjeta gráfica', text: 'Con una tarjeta NVIDIA, «Configurar ML» prepara ONNX Runtime para la tarjeta; con AMD o Intel se usa DirectML. Elige «Configurar ML» una vez más. Si un modelo sigue en el procesador, el registro lo indica.' },
+        { title: 'Menos balones falsos al etiquetar', text: 'Un modelo que mira imágenes grandes (por ejemplo YOLO a 1920 píxeles) recibe al etiquetar secciones de su propio tamaño, en lugar de secciones pequeñas ampliadas. Hay menos cuadros falsos y va más rápido.' },
+        { title: 'Balón por tamaño', text: '«Comparar modelos» muestra cuántos balones pequeños, medianos y grandes encuentra cada modelo y cuántas falsas alarmas tiene, desde un 35, 50 y 70 % de confianza.' },
+        { title: 'Sin nombres ni caras reales en las imágenes de FLUX', text: 'Al compartir, FLUX ya no ve textos ni números de las camisetas. Las cabezas cercanas se pintan de nuevo.' },
+      ],
+      fr: [
+        { title: 'Modèles importés sur la carte graphique', text: 'Avec une carte NVIDIA, « Configurer le ML » installe ONNX Runtime pour la carte ; avec AMD ou Intel, DirectML est utilisé. Choisis « Configurer le ML » encore une fois. Si un modèle tourne encore sur le processeur, le journal l’indique.' },
+        { title: 'Moins de faux ballons à l’annotation', text: 'Un modèle qui regarde de grandes images (par exemple YOLO à 1920 pixels) reçoit des sections de sa propre taille, au lieu de petites sections agrandies. Il y a moins de fausses boîtes et c’est plus rapide.' },
+        { title: 'Ballon par taille', text: '« Comparer les modèles » montre combien de petits, moyens et grands ballons chaque modèle trouve et combien de fausses alertes il a, dès 35, 50 et 70 % de confiance.' },
+        { title: 'Pas de vrais noms ni visages dans les images FLUX', text: 'Au partage, FLUX ne voit plus l’écriture ni les numéros des maillots. Les têtes proches sont repeintes entièrement.' },
+      ],
+    },
+  },
+  {
     version: '0.38.9',
     items: {
       de: [
