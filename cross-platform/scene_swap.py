@@ -3,8 +3,8 @@
 FLUX.2 klein paints them (flux_scene.py, in its own environment). The empty hall of a video is worked out from many of its
 pictures and painted anew a few times; nobody is in the picture FLUX gets for that. Then people, balls and goals with a box are put
 back where they were: smoothed by privacy_clean.py, or, where somebody confirmed that a video shows only adults,
-replaced by invented people. FLUX sees the obscured figures, so a likeness cannot be ruled out: a person
-approves every picture, and whatever the checks here doubt is pointed out.
+replaced by invented people. FLUX sees them with smoothed shirts, and near heads are painted anew over a blur. A likeness
+cannot be ruled out all the same: a person approves every picture, and whatever the checks here doubt is pointed out.
 
 For confirmed adults, the local ComfyUI basketball adapter can instead edit
 the spectator-free source directly. Its outputs still require human review.
@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 
 VERSION = 2
-PLAYERS_VERSION = 9  # raise this one when only new players change: halls that are done stay
+PLAYERS_VERSION = 10  # raise this one when only new players change: halls that are done stay
 NEAR = 0.35  # people taller than this share of the picture: FLUX changes them least, and they are the easiest to recognise
 GOAL_LIKENESS = 0.2
 SAME_PERSON = 20  # mean difference in colour levels, about what the same person gets from another light
@@ -123,9 +123,11 @@ def player_prompt(sport: str, teams: list[str], referees: int) -> str:
 # Painted from scratch over a smoothed head, so nothing of the real face is left for FLUX to copy.
 HEAD_PROMPTS = [
     "Photorealistic documentary sports photo. The head of the person in the middle is hidden by a smooth blur. Replace the blur with a sharp, natural, complete head of a fictional adult "
-    f"with {hair}, with ears, hair and, when seen from the side or the front, a distinct face. Same direction of view as the body, head in natural proportion to the shoulders, natural neck, "
+    f"with {hair}, with ears, hair and, when seen from the side or the front, a distinct face. Same direction of view as the body. The head is exactly as large as the blurred area and never larger: "
+    "the same size as before, in natural proportion to these shoulders seen from this distance, natural neck, "
     "skin tone matching the arms. Keep the body, clothes and background unchanged. No blur."
     for hair in ("short tight dark curls", "fair short hair", "a shaved head", "wavy brown hair", "dark cropped hair", "a dark blond ponytail")]
+HEAD_GROWTH = 1.3  # a new head measured this much larger than the real one is painted again, then pointed out
 HEAD_FROM = 0.15  # people taller than this share of the picture get one: painted with everything else, only their hair changed
 
 
@@ -264,6 +266,24 @@ class SceneSwapper:
             shape = np.asarray(best, np.float32)[:target.shape[0], :target.shape[1]]
         np.maximum(target, shape, out=target)
 
+    def _keep_person(self, painted: Any, before: Any, real_head: Any, centre: tuple[float, float]) -> Any:
+        """A head made smaller does not fill the place of the real one: FLUX painted a light patch there. Only the new
+        person is kept; the rest of that place is filled from the picture around it."""
+        from PIL import Image
+
+        if self.shapes is None:
+            return painted
+        answer = self.shapes.predict([Image.fromarray(np.ascontiguousarray(painted.clip(0, 255).astype(np.uint8)[..., ::-1]))], threshold=0.3)
+        answer = answer[0] if isinstance(answer, list) else answer
+        masks, column, row = getattr(answer, "mask", None), int(centre[0]), int(centre[1])
+        people = [np.asarray(masks[index], bool) for index in range(len(answer.xyxy) if masks is not None else 0) if int(answer.class_id[index]) == 1]
+        body = next((mask for mask in people if mask[min(row, mask.shape[0] - 1), min(column, mask.shape[1] - 1)]), None)
+        if body is None:
+            return painted
+        empty = cv2.inpaint(np.ascontiguousarray(before), (real_head > 0).astype(np.uint8) * 255, 5, cv2.INPAINT_TELEA).astype(np.float32)
+        body = cv2.GaussianBlur(body.astype(np.float32), (0, 0), 1.0)[..., None]
+        return painted * body + empty * (1 - body)
+
     def hall(self, empty: Any, prompt: str, seed: int) -> Any:
         """The empty hall painted anew."""
         return self.flux.edit(empty, prompt, self.folder, 4, 0, seed)
@@ -316,8 +336,12 @@ class SceneSwapper:
         result[top:bottom, left:right] = (edited * share + scene[top:bottom, left:right] * (1 - share)).clip(0, 255).astype(np.uint8)
         return result
 
-    def heads(self, image: Any, heads: list[tuple[float, float, float, float]], balls: list[Box], seed: int) -> Any:
-        """A new head for each of these (centre x, centre y, half width, half height), the small ones first."""
+    def heads(self, image: Any, heads: list[tuple[float, float, float, float]], balls: list[Box], seed: int, measure: Any = None) -> Any:
+        """A new head for each of these (centre x, centre y, half width, half height), the small ones first.
+
+        FLUX does not know how large the head should be and often paints it larger, or a bit off. `measure(painted
+        part, expected head in it)` finds the new head; the painted part is then scaled and moved so that it has
+        the size and place of the real one."""
         from privacy_clean import smear
 
         height, width = image.shape[:2]
@@ -336,9 +360,27 @@ class SceneSwapper:
             work = min(640, max(400, side // 16 * 16))  # larger takes much longer and shows nothing more
             painted = cv2.resize(self.flux.edit(cv2.resize(hidden, (work, work), interpolation=cv2.INTER_CUBIC), HEAD_PROMPTS[(seed + number) % len(HEAD_PROMPTS)], self.folder, 4, 0, seed + number),
                                  (side, side), interpolation=cv2.INTER_AREA)
-            wide = int(down * 0.35) | 1
+            found = measure(painted, (x - left, y - top, across, down)) if measure is not None else None
+            margin = 0.35  # how far around the real head the painted part is taken
+            if found:
+                fx, fy, _fa, fd = found
+                scale = float(np.clip(down / max(fd, 1.0), 1 / HEAD_GROWTH ** 2, HEAD_GROWTH ** 2))
+                if abs(scale - 1) > 0.08 or np.hypot(fx - (x - left), fy - (y - top)) > 0.25 * down:
+                    move = np.float32([[scale, 0, (x - left) - scale * fx], [0, scale, (y - top) - scale * fy]])
+                    flags = cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC
+                    painted = cv2.warpAffine(painted, move, (side, side), flags=flags, borderMode=cv2.BORDER_REPLICATE)
+                    # Where the smaller painting does not reach, the picture's own background stays (no smeared edge).
+                    inside = cv2.warpAffine(np.ones((side, side), np.float32), move, (side, side), flags=cv2.INTER_LINEAR, borderValue=0)[..., None]
+                    painted = painted * inside + before * (1 - inside)
+                    margin = 0.15  # the head fits now; less of the painted background around it
+                    if scale < 1:
+                        painted = self._keep_person(painted, before, head[area], (x - left, y - top))
+            wide = int(down * margin) | 1
             share = cv2.GaussianBlur(cv2.dilate(head, np.ones((wide, wide), np.uint8))[area].astype(np.float32) / 255, (0, 0), max(2.0, down * 0.06))[..., None]
-            mixed = painted * share + hidden * (1 - share)
+            share = np.maximum(share, (head[area] > 0)[..., None].astype(np.float32))  # the soft edge only outside the real head
+            # Around the head the picture from before the blur: the blur spreads beyond the head, and a new head that
+            # fits would leave that light patch around it. Inside the head `share` is 1, so nothing of the real one stays.
+            mixed = painted * share + before * (1 - share)
             for bx, by, bw, bh in balls:
                 ball = np.zeros((side, side), np.uint8)
                 cv2.ellipse(ball, (int(bx + bw / 2) - left, int(by + bh / 2) - top), (max(1, round(bw / 2)), max(1, round(bh / 2))), 0, 0, 360, 1, -1)

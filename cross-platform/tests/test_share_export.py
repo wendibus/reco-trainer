@@ -182,6 +182,59 @@ class SceneTests(unittest.TestCase):
         heads = [(75, 75, 18, 19), (150, 75, 18, 19)]
         self.assertEqual(scene_swap.smooth_heads(image, heads), heads[:1])
 
+    def test_a_head_painted_too_large_is_painted_again_and_then_pointed_out(self):
+        person, head = (100.0, 50.0, 60.0, 200.0), (130.0, 70.0, 10.0, 14.0)
+        # half heights measured after each try (the real one is 14): kept try, people pointed out
+        for sizes, kept, doubtful in (([25.0, 15.0], 2, []), ([25.0, 30.0], 1, [person]), ([14.0], 1, [])):
+            measured, seeds = iter(sizes), []
+
+            def paint(image, heads, balls, seed, measure):
+                seeds.append(seed)
+                return np.full((4, 4), len(seeds))
+            cleaner = types.SimpleNamespace(find_bodies=lambda image, people: ([(131.0, 71.0, 10.0, next(measured))], []))
+            result, flagged = ml_worker.fitting_heads(types.SimpleNamespace(heads=paint), cleaner, np.zeros((4, 4)), [head], [person], [], 3)
+            self.assertEqual(len(seeds), len(sizes))
+            self.assertEqual(len(set(seeds)), len(seeds))  # another seed for the second try
+            self.assertEqual(result[0, 0], kept)
+            self.assertEqual(flagged, doubtful)
+
+    def test_a_head_painted_too_large_is_shrunk_to_the_real_size(self):
+        import cv2
+        import scene_swap
+
+        class Large(Flux):  # paints a head twice as large as the real one, where the real one was
+            def edit(self, image, prompt, _folder, steps, start, _seed):
+                work = image.shape[0] / 256
+                painted = np.zeros_like(image)
+                cv2.circle(painted, (round(128 * work), round(103 * work)), round(40 * work), (200, 200, 200), -1)
+                return painted
+        head, image = (300.0, 200.0, 20.0, 20.0), np.zeros((400, 600, 3), np.uint8)
+        swapper = scene_swap.SceneSwapper(None, Large(), Path("."))
+        seen = []
+        measure = lambda painted, expected: seen.append(expected) or (128.0, 103.0, 40.0, 40.0)  # noqa: E731
+        plain, fitted = swapper.heads(image, [head], [], 1), swapper.heads(image, [head], [], 1, measure)
+        self.assertEqual([tuple(round(value) for value in expected) for expected in seen], [(128, 103, 20, 20)])
+        self.assertGreater(int(plain[200, 324].max()), 60)  # at the edge of what is pasted: inside the large head
+        self.assertLess(int(fitted[200, 324].max()), 20)
+        self.assertGreater(int(fitted[200, 300].max()), 150)  # the head itself is still painted
+        self.assertTrue(int(fitted[200, 281:320].min()) > 150 and int(fitted[181:220, 300].min()) > 150)  # all of the real head
+
+    def test_where_a_smaller_head_leaves_room_the_background_comes_back(self):
+        import cv2
+        import scene_swap
+
+        body = np.zeros((100, 100), bool)
+        body[40:100, 40:60] = True  # the new person: a narrow head and its body
+        shapes = types.SimpleNamespace(predict=lambda images, threshold: [types.SimpleNamespace(xyxy=[(40, 40, 60, 100)], class_id=[1], mask=[body])])
+        before, painted = np.full((100, 100, 3), 60, np.uint8), np.full((100, 100, 3), 220.0, np.float32)
+        real = np.zeros((100, 100), np.uint8)
+        cv2.ellipse(real, (50, 50), (25, 25), 0, 0, 360, 255, -1)
+        kept = scene_swap.SceneSwapper(shapes, Flux(), Path("."))._keep_person(painted, before, real, (50.0, 50.0))
+        self.assertGreater(float(kept[60, 50].min()), 200)  # the new person
+        self.assertLess(float(kept[50, 30].max()), 80)  # the rest of the old head: background, no light patch
+        nobody = types.SimpleNamespace(predict=lambda images, threshold: [types.SimpleNamespace(xyxy=[], class_id=[], mask=[])])
+        self.assertTrue(np.array_equal(scene_swap.SceneSwapper(nobody, Flux(), Path("."))._keep_person(painted, before, real, (50.0, 50.0)), painted))
+
     def test_a_near_head_is_painted_without_seeing_the_real_one(self):
         import scene_swap
         near, far = (100.0, 60.0, 60.0, 180.0), (300.0, 100.0, 12.0, 30.0)

@@ -3089,6 +3089,39 @@ def start_comfy(folder):
     return reco_comfy.Session()
 
 
+def fitting_heads(swapper: Any, cleaner: Any, image: Any, heads: list[tuple[float, float, float, float]], people: list[tuple[float, float, float, float]],
+                  balls: list[tuple[float, float, float, float]], seed: int) -> tuple[Any, list[tuple[float, float, float, float]]]:
+    """Paint every near head anew and measure it again with the body pose: one clearly larger than the real head is
+    painted once more with another seed. If it stays too large (or no head is found), its person is pointed out."""
+    import scene_swap
+
+    def nearest(found: list[Any], head: tuple[float, float, float, float]) -> Any:
+        """The head found closest to where the real one was, if it is near enough to be the same."""
+        close = [other for other in found if math.hypot(other[0] - head[0], other[1] - head[1]) < 1.5 * head[3]]
+        return min(close, key=lambda other: math.hypot(other[0] - head[0], other[1] - head[1]), default=None)
+
+    def measure(painted: Any, head: tuple[float, float, float, float]) -> Any:
+        side = painted.shape[0]
+        return nearest(cleaner.find_bodies(painted, [(0.0, 0.0, float(side), float(side))])[0], head)
+
+    result, doubtful = image, []
+    for number, head in enumerate(heads):
+        person = next((box for box in people if box[0] <= head[0] <= box[0] + box[2] and box[1] <= head[1] <= box[1] + box[3]), None)
+        best = None
+        for attempt in range(2):
+            tried = swapper.heads(result, [head], balls, seed + 97 * number + 7919 * attempt, measure)
+            new = nearest(cleaner.find_bodies(tried, [person])[0], head) if person else None
+            growth = max(new[2] / max(head[2], 1.0), new[3] / max(head[3], 1.0)) if new else math.inf
+            if best is None or growth < best[0]:
+                best = (growth, tried)
+            if growth <= scene_swap.HEAD_GROWTH:
+                break
+        result = best[1]
+        if best[0] > scene_swap.HEAD_GROWTH and person:
+            doubtful.append(person)
+    return result, doubtful
+
+
 def share_key(project_root: Path, frame: dict[str, Any], draft: dict[str, Any]) -> str:
     import share_export
 
@@ -3204,7 +3237,7 @@ def share_clean(args: argparse.Namespace) -> None:
                     for video in {str(frame.get("videoID") or "") for frame in todo} & (set() if adapter else set(adults)):
                         colours = [colour for frame in todo if str(frame.get("videoID") or "") == video for colour in scene_swap.shirt_colours(*picture_of(frame))]
                         prompts.update({(video, count): scene_swap.player_prompt(sport, scene_swap.team_names(colours), count) for count in range(4)})
-                    flux = scene_swap.Flux(args.flux_python, args.flux_folder, [*looks, *dict.fromkeys(prompts.values())])
+                    flux = scene_swap.Flux(args.flux_python, args.flux_folder, [*looks, *dict.fromkeys(prompts.values()), *(scene_swap.HEAD_PROMPTS if prompts else [])])
                     swapper = scene_swap.load(detect_device(), flux, halls)
             except (ImportError, AttributeError) as error:
                 raise SystemExit(localized(args.language, "Dafür muss die ML-Umgebung erneuert werden. Bitte einmal „ML einrichten“ wählen.", "The ML environment has to be renewed for this. Please choose “Set up ML” once.")) from error
@@ -3283,6 +3316,10 @@ def share_clean(args: argparse.Namespace) -> None:
                         result, best = tried, rank
                     if not any(rank):
                         break
+                # FLUX keeps near faces almost as they were: paint their heads from scratch, at their own size.
+                heads, headless = scene_swap.large_heads(around, cleaner.find_bodies(image, around)[0], height)
+                result, oversized = fitting_heads(swapper, cleaner, result, heads, around, own, seed)
+                look = [*look, *headless, *oversized]
                 for attempt in range(2 if sport != "hockey" else 0):  # FLUX likes to give players a ball: one without a box would teach a detector nonsense
                     invented = [ball for ball in cleaner.find_balls(result, around) if all(privacy_clean.overlap(ball, other)[1] < 0.3 for other in own)]
                     look = list(dict.fromkeys([*look, *invented]))

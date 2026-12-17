@@ -83,6 +83,9 @@
   venv (`share_export.ensure_flux`, diffusers, no ComfyUI). The hall is painted from the empty view of the video (nobody in it), players with the method of the
   earlier AI export: seven steps, the first two skipped, pasted back only around their boxes. **New players only in videos confirmed to show only adults, also on the server side;**
   never weaken that. Others stay smoothed. **FLUX never sees writing:** shirts are smoothed before (`clean(bodies=False)`), because it copied a club name and real numbers. Near faces also came back with only other hair, so people above `HEAD_FROM` get a head painted from scratch (`heads`, four steps, none skipped) over a smoothed one; the nearest (`NEAR`) are always outlined.
+  FLUX paints the head as large as the smoothed patch, which is larger than the head: the new head is measured with the body pose
+  and scaled to the real one's size and place (`fitting_heads`), the rest of the patch is filled from around it (`_keep_person`).
+  One still more than `HEAD_GROWTH` too large after a second seed is outlined.
   Raise `scene_swap.VERSION` when the hall or everything changes, `PLAYERS_VERSION` when only the players do. A drawn hall without a model was tried and looked artificial.
   Measured as Reco sees it (six 10 s stretches, 59 training images, up to 14 samples each looked at): the model from FLUX images claimed the ball 50-96 % of the time, but only 27 of 84 samples
   were the ball (mostly sports bags, which the painted halls do not have); originals 79 of 84, smoothed images 74 of 84. A mix with real images is not measured.
