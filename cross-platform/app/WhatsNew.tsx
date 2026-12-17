@@ -8,6 +8,15 @@ type Item = { title: string; text: string };
  *  number in the header opens it again. Add the next version's entry at the top. */
 export const WHATS_NEW: { version: string; items: Record<Language, Item[]> }[] = [
   {
+    version: '0.39.1',
+    items: {
+      de: [{ title: 'Weitergeben überarbeitet', text: 'Beim Prüfen siehst du die Boxen auf dem Bild („Labels prüfen“). Neue Spieler passen besser zu ihren Boxen, erfundene Bälle werden entfernt, ohne den echten Ball zu berühren. Bilder mit doppelten oder ungültigen Boxen werden nicht exportiert.' }],
+      en: [{ title: 'Sharing reworked', text: 'While checking you see the boxes on the picture (“Check labels”). New players fit their boxes better, invented balls are removed without touching the real ball. Pictures with duplicate or invalid boxes are not exported.' }],
+      es: [{ title: 'Compartir mejorado', text: 'Al revisar ves los cuadros sobre la imagen («Revisar etiquetas»). Los jugadores nuevos encajan mejor en sus cuadros y los balones inventados se quitan sin tocar el balón real. Las imágenes con cuadros duplicados o no válidos no se exportan.' }],
+      fr: [{ title: 'Partage retravaillé', text: 'Pendant la vérification, tu vois les boîtes sur l’image (« Vérifier les annotations »). Les nouveaux joueurs correspondent mieux à leurs boîtes, les ballons inventés sont retirés sans toucher au vrai ballon. Les images avec des boîtes en double ou invalides ne sont pas exportées.' }],
+    },
+  },
+  {
     version: '0.39.0',
     items: {
       de: [
