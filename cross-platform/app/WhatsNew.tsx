@@ -8,6 +8,15 @@ type Item = { title: string; text: string };
  *  number in the header opens it again. Add the next version's entry at the top. */
 export const WHATS_NEW: { version: string; items: Record<Language, Item[]> }[] = [
   {
+    version: '0.39.2',
+    items: {
+      de: [{ title: 'Neue Köpfe in der richtigen Größe', text: 'Bei neuen Spielern bekommen nahe Personen wieder einen ganz neuen Kopf. Er wird nachgemessen und auf die Größe und Stelle des echten Kopfes gebracht. Bleibt einer zu groß, ist er beim Prüfen umrandet.' }],
+      en: [{ title: 'New heads at the right size', text: 'With new players, people close to the camera get an entirely new head again. It is measured and brought to the size and place of the real head. If one stays too large, it is outlined during the check.' }],
+      es: [{ title: 'Cabezas nuevas del tamaño correcto', text: 'Con jugadores nuevos, las personas cercanas a la cámara vuelven a recibir una cabeza totalmente nueva. Se mide y se ajusta al tamaño y la posición de la cabeza real. Si alguna queda demasiado grande, aparece marcada al revisar.' }],
+      fr: [{ title: 'De nouvelles têtes à la bonne taille', text: 'Avec de nouveaux joueurs, les personnes proches de la caméra reçoivent à nouveau une tête entièrement nouvelle. Elle est mesurée et ramenée à la taille et à la place de la vraie tête. Si l’une reste trop grande, elle est entourée pendant la vérification.' }],
+    },
+  },
+  {
     version: '0.39.1',
     items: {
       de: [{ title: 'Weitergeben überarbeitet', text: 'Beim Prüfen siehst du die Boxen auf dem Bild („Labels prüfen“). Neue Spieler passen besser zu ihren Boxen, erfundene Bälle werden entfernt, ohne den echten Ball zu berühren. Bilder mit doppelten oder ungültigen Boxen werden nicht exportiert.' }],
