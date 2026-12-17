@@ -3002,11 +3002,110 @@ def share_version(swap: dict[str, bool], players: bool = False) -> Any:
     return [privacy_clean.VERSION, scene_swap.VERSION, swap["hall"], swap["court"], scene_swap.PLAYERS_VERSION if players else False] if scene or players else privacy_clean.VERSION
 
 
+def removable_ball(ball, annotations):
+    """Never inpaint a labelled object. Include the margin used in Cleaner.without."""
+    import privacy_clean
+    x, y, w, h = ball
+    edge = max(6.0, h * 0.12) + 1
+    region = (x - edge, y - edge, w + 2 * edge, h + 2 * edge)
+    return not any(privacy_clean.overlap(region, tuple(float(a[k]) for k in ("x", "y", "width", "height")))[0]
+                   for a in annotations)
+
+
+def head_conflicts(invented, heads):
+    """Only repaint where pose landmarks corroborate a head, never infer one from a hand or shirt."""
+    import privacy_clean
+    targets = []
+    for x, y, across, down in heads:
+        region = (x - across, y - down, 2 * across, 2 * down)
+        for ball in invented:
+            if privacy_clean.overlap(region, ball)[1] > 0.3:
+                bx, by, w, h = ball
+                targets.append((bx + w / 2, by + h / 2, max(across, w * 0.6), max(down, h * 0.6)))
+                break
+    return targets
+
+
+def share_profile(frame, draft):
+    """Local reviewed exceptions for this frame and this fixed camera."""
+    profile = draft.get("profile") or {}
+    video = str(frame.get("videoID") or "")
+    ignore = profile.get("backgroundPlayers", {}).get(str(frame["id"]), [])
+    officials = profile.get("backgroundOfficials", {}).get(str(frame["id"]), [])
+    ignore = [*ignore, *(a["id"] for a in frame.get("annotations", []) if a.get("category") == "referee" and a.get("id") in officials)]
+    hoops = profile.get("practiceHoops", {}).get(video, {}) if draft.get("swap", {}).get("hall") else {}
+    return ignore, hoops
+
+
+def share_frame(frame, draft):
+    ignore, _ = share_profile(frame, draft)
+    corrections = share_corrections(frame, draft)
+    if not ignore and not corrections:
+        return frame
+    kept = [a for a in frame.get("annotations", [])
+            if not (a.get("category") in ("player", "referee") and a.get("id") in ignore)]
+    existing = {a.get("id") for a in kept}
+    return {**frame, "annotations": kept + [a for a in corrections.get("players", [])
+            if a.get("category") == "player" and a.get("id") not in existing]}
+
+
+def share_corrections(frame, draft):
+    """Reviewed additions in source coordinates, scoped to this frame and resolution."""
+    entry = (draft.get("profile") or {}).get("corrections", {}).get(str(frame["id"]), {})
+    return entry if entry.get("size") == [frame.get("width"), frame.get("height")] else {}
+
+
+def background_cleanup(frame, draft, width, height):
+    """Residual regions on this frame only, including heads outside the kept person boxes."""
+    ignore, _ = share_profile(frame, draft)
+    sx, sy = width / max(frame.get("width") or width, 1), height / max(frame.get("height") or height, 1)
+    rects = []
+    for a in frame.get("annotations", []):
+        if a.get("category") in ("player", "referee") and a.get("id") in ignore:
+            x, y, w, h = [a[k] for k in ("x", "y", "width", "height")]
+            rects.append([max(0, int(x*sx)-12), max(0, int(y*sy)-16),
+                          min(width, int((x+w)*sx)+12), min(height, int((y+h)*sy)+10)])
+    extra = (draft.get("profile") or {}).get("residuals", {}).get(str(frame["id"]), {})
+    if extra.get("size") == [width, height]:
+        rects.extend(extra.get("rects", []))
+    return {"size": [width, height], "rects": rects}
+
+
+def comfy_adapter():
+    """Only trust a user-installed adapter, never a path from a dataset."""
+    from worker_base import shared_ml_env_dir
+    shared = shared_ml_env_dir()
+    if not shared or not (shared / "reco-comfy.txt").is_file():
+        return None
+    folder = Path((shared / "reco-comfy.txt").read_text().strip())
+    if not folder.is_absolute() or not (folder / "reco_comfy.py").is_file():
+        raise RuntimeError("Reco ComfyUI adapter unavailable")
+    return folder
+
+
+def start_comfy(folder):
+    sys.path.insert(0, str(folder))
+    import reco_comfy
+    return reco_comfy.Session()
+
+
 def share_key(project_root: Path, frame: dict[str, Any], draft: dict[str, Any]) -> str:
     import share_export
 
     swap = share_export.swap_of(draft)
-    return share_export.picture_key(project_root, frame, share_version(swap, swap["players"] and str(frame.get("videoID") or "") in share_export.adults_of(draft)))
+    version = share_version(swap, swap["players"] and str(frame.get("videoID") or "") in share_export.adults_of(draft))
+    if draft.get("rosterEngine") == "comfy-v2" and swap["players"] and str(frame.get("videoID") or "") in share_export.adults_of(draft):
+        version = [version, "comfy-v2"]
+    ignore, hoops = share_profile(frame, draft)
+    if ignore or hoops:
+        version = [version, sorted(ignore), json.dumps(hoops, sort_keys=True), sorted(a["id"] for a in frame.get("annotations", []) if a.get("id") in ignore)]
+    residuals = (draft.get("profile") or {}).get("residuals", {}).get(str(frame["id"]), {})
+    if ignore or residuals:
+        version = [version, "residuals-2", json.dumps(residuals, sort_keys=True)]
+    changes = share_corrections(frame, draft)
+    if changes:
+        version = [version, json.dumps(changes, sort_keys=True)]
+    return share_export.picture_key(project_root, frame, version)
 
 
 def empty_halls(cleaner: Any, project_root: Path, project: dict[str, Any], frames: list[dict[str, Any]], folder: Path) -> dict[str, Path]:
@@ -3037,6 +3136,7 @@ def empty_halls(cleaner: Any, project_root: Path, project: dict[str, Any], frame
 def share_clean(args: argparse.Namespace) -> None:
     """Clean every checked picture for sharing. Finished ones are kept, also after a cancel."""
     import cv2
+    import numpy as np
     import field_geometry
     import privacy_clean
     import scene_swap
@@ -3057,15 +3157,25 @@ def share_clean(args: argparse.Namespace) -> None:
     adults = [str(video) for video in json.loads(args.adults)] if args.players else []
     if swap != share_export.swap_of(draft):  # what was covered by hand belongs to the other hall
         draft = {**draft, "videoAreas": {}, "items": [{**item, "areas": []} for item in draft["items"]]}
-    draft.update(swap=swap, adults=adults)
+    adapter = comfy_adapter() if sport == "basketball" and adults and all(swap.values()) else None
+    draft.update(swap=swap, adults=adults, rosterEngine="comfy-v2" if adapter else "local")
     scene = swap["hall"] or swap["court"]
     before = {item["id"]: item for item in draft["items"]}
     names = {str(frame["id"]): share_key(project_root, frame, draft) for frame in frames}
-    keep = lambda item: names.get(item["id"]) == item["key"] and (pictures / item["file"]).is_file()  # noqa: E731
+    keep = lambda item: (item.get("quality") or {}).get("passed", True) and names.get(item["id"]) == item["key"] and (pictures / item["file"]).is_file()  # noqa: E731
     items = {key: item for key, item in before.items() if keep(item)}
+    for frame in frames:
+        cached = items.get(str(frame["id"]))
+        if cached is not None and "labels" not in cached:
+            fw, fh = frame.get("width") or cached["width"], frame.get("height") or cached["height"]
+            cached["labels"] = [[a["category"], a["x"]/fw, a["y"]/fh, a["width"]/fw, a["height"]/fh]
+                                for a in share_frame(frame, draft).get("annotations", []) if a.get("category") in sport_categories(sport)]
     todo = [frame for frame in frames if str(frame["id"]) not in items]
+    if adapter:
+        # Complete non-adult scenes first and release Diffusers before loading ComfyUI.
+        todo.sort(key=lambda f: str(f.get("videoID")) in adults)
     if scene or adults:
-        if todo and not args.flux_python:
+        if any(not adapter or str(f.get("videoID")) not in adults for f in todo) and not args.flux_python:
             raise SystemExit("FLUX is missing")
         halls.mkdir(parents=True, exist_ok=True)
 
@@ -3073,10 +3183,11 @@ def share_clean(args: argparse.Namespace) -> None:
         image = cv2.imread(str(project_root / str(frame["relativePath"])))
         if image is None:
             return None, []
+        frame = share_frame(frame, draft)
         sx, sy = image.shape[1] / max(float(frame.get("width") or image.shape[1]), 1.0), image.shape[0] / max(float(frame.get("height") or image.shape[0]), 1.0)
         return image, [{**a, "x": a["x"] * sx, "y": a["y"] * sy, "width": a["width"] * sx, "height": a["height"] * sy} for a in frame.get("annotations", [])]
 
-    cleaner = swapper = flux = None
+    cleaner = swapper = flux = comfy = None
     empty: dict[str, Path] = {}
     prompts: dict[tuple[str, int], str] = {}
     referees = lambda boxes: min(3, sum(a.get("category") == "referee" for a in boxes))  # noqa: E731
@@ -3087,13 +3198,13 @@ def share_clean(args: argparse.Namespace) -> None:
             print(f"RECO_PROGRESS 0 {len(todo)}", file=sys.stderr, flush=True)
             try:
                 cleaner = privacy_clean.load(project_root, download_registry_model, args.language, detect_device())
-                if scene or adults:
+                if (scene or adults) and any(not adapter or str(f.get("videoID")) not in adults for f in todo):
                     if scene:
                         empty = empty_halls(cleaner, project_root, project, frames, halls)
-                    for video in {str(frame.get("videoID") or "") for frame in todo} & set(adults):
+                    for video in {str(frame.get("videoID") or "") for frame in todo} & (set() if adapter else set(adults)):
                         colours = [colour for frame in todo if str(frame.get("videoID") or "") == video for colour in scene_swap.shirt_colours(*picture_of(frame))]
                         prompts.update({(video, count): scene_swap.player_prompt(sport, scene_swap.team_names(colours), count) for count in range(4)})
-                    flux = scene_swap.Flux(args.flux_python, args.flux_folder, [*looks, *dict.fromkeys(prompts.values()), *(scene_swap.HEAD_PROMPTS if prompts else [])])
+                    flux = scene_swap.Flux(args.flux_python, args.flux_folder, [*looks, *dict.fromkeys(prompts.values())])
                     swapper = scene_swap.load(detect_device(), flux, halls)
             except (ImportError, AttributeError) as error:
                 raise SystemExit(localized(args.language, "Dafür muss die ML-Umgebung erneuert werden. Bitte einmal „ML einrichten“ wählen.", "The ML environment has to be renewed for this. Please choose “Set up ML” once.")) from error
@@ -3105,11 +3216,37 @@ def share_clean(args: argparse.Namespace) -> None:
             height, width = image.shape[:2]
             identity, video = str(frame["id"]), str(frame.get("videoID") or "")
             seed, replaced = int(names[identity][:8], 16), video in adults
-            result, report = cleaner.clean(image, scaled, bodies=not replaced)
+            direct = bool(adapter and replaced)
+            result, report = cleaner.clean(image, scaled, bodies=not direct)
             look = [(x * width, y * height, w * width, h * height) for x, y, w, h in report["look"]]
             if replaced:  # what was found in the faces and shirts of people who are going to be replaced
                 look = [area for area in look if not any(privacy_clean.overlap(area, tuple(float(a[key]) for key in ("x", "y", "width", "height")))[1] > 0.5 for a in scaled if a.get("category") in scene_swap.PEOPLE)]
-            if scene:
+            if direct:
+                if comfy is None:
+                    if flux is not None:
+                        flux.close()
+                        flux = swapper = None
+                    comfy = start_comfy(adapter)
+                current = {**frame, "annotations": scaled, "width": width, "height": height}
+                ignore, _ = share_profile(frame, draft)
+                sx, sy = width / (frame.get("width") or width), height / (frame.get("height") or height)
+                excluded = [{**a, "x":a["x"]*sx, "y":a["y"]*sy, "width":a["width"]*sx, "height":a["height"]*sy}
+                            for a in frame["annotations"] if a.get("id") in ignore and a.get("category") in scene_swap.PEOPLE]
+                # Preserve the source lighting and faces for the joint edit, but remove
+                # jersey lettering and explicitly excluded people before either pass.
+                cleanup = background_cleanup(frame, draft, width, height)
+                # A reviewed silhouette can lie inside an athlete's rectangular box.
+                # Remove it on the source only, before asking the model for any edits.
+                mask = scene_swap.practice_mask(result.shape, cleanup, scaled)
+                for outline in share_corrections(frame, draft).get("background", []):
+                    points = np.rint(np.asarray(outline) * [sx, sy]).astype(np.int32)
+                    cv2.fillPoly(mask, [points], 255)
+                if mask.any():
+                    result = cv2.inpaint(result, mask, 3, cv2.INPAINT_TELEA)
+                    cleaner.fill(result, mask)
+                result = comfy.render(project_root, current, excluded, result)
+                bodies = np.ones((height, width), dtype=np.float32)
+            elif scene:
                 if video in empty:  # a few halls per video, shared by its pictures
                     own = sum(str(other.get("videoID") or "") == video for other in frames)
                     plain, number = cv2.imread(str(empty[video])), seed % min(6, max(1, -(-own // 6)))
@@ -3130,41 +3267,71 @@ def share_clean(args: argparse.Namespace) -> None:
                 result, still = swapper.stage(image, result, plain, hall, scaled, outlines, swap)
                 part = lambda x, y, w, h: still[int(max(0, y)):int(y + h) + 1, int(max(0, x)):int(x + w) + 1]  # noqa: E731
                 look = [area for area in look if part(*area).size and float(part(*area).mean()) > 0.2]
-            if replaced:
+            if replaced and not direct:
                 bodies = swapper.cutout(image, scaled, goals=False)
-                staged, wrong = result, None
-                for attempt in range(2):  # once more when somebody came out in the wrong shirt
-                    tried = swapper.players(staged, scaled, prompts[video, referees(scaled)], seed + attempt)
-                    count = len(scene_swap.wrong_shirts(tried, scaled))
-                    if wrong is None or count < wrong:
-                        result, wrong = tried, count
-                    if not wrong:
-                        break
                 own = [tuple(float(a[key]) for key in ("x", "y", "width", "height")) for a in scaled if a.get("category") == "ball"]
                 around = [tuple(float(a[key]) for key in ("x", "y", "width", "height")) for a in scaled if a.get("category") in scene_swap.PEOPLE]
-                heads, headless = scene_swap.large_heads(around, cleaner.find_bodies(image, around)[0], height)
-                result = swapper.heads(result, heads, own, seed)
-                look = [*look, *headless]
-                for _ in range(2 if sport != "hockey" else 0):  # FLUX likes to give players a ball: one without a box would teach a detector nonsense
+                cleanup = background_cleanup(frame, draft, width, height)
+                staged, best = result, None
+                for attempt in range(2):  # prefer label alignment over appearance
+                    tried = swapper.players(staged, scaled, prompts[video, referees(scaled)], seed + attempt)
+                    extra = [] if sport == "hockey" else [ball for ball in cleaner.find_balls(tried, around)
+                            if all(privacy_clean.overlap(ball, other)[1] < 0.3 for other in own) and not removable_ball(ball, scaled)]
+                    rank = (len(extra) + len(scene_swap.unmatched_people(around, cleaner.find_people(tried))),
+                            len(scene_swap.wrong_shirts(tried, scaled)))
+                    if best is None or rank < best:
+                        result, best = tried, rank
+                    if not any(rank):
+                        break
+                for attempt in range(2 if sport != "hockey" else 0):  # FLUX likes to give players a ball: one without a box would teach a detector nonsense
                     invented = [ball for ball in cleaner.find_balls(result, around) if all(privacy_clean.overlap(ball, other)[1] < 0.3 for other in own)]
-                    result = cleaner.without(result, [dict(zip(("x", "y", "width", "height"), ball)) for ball in invented])
-                    look = [*look, *invented]
+                    look = list(dict.fromkeys([*look, *invented]))
+                    removable = [ball for ball in invented if removable_ball(ball, scaled)]
+                    if removable:
+                        result = cleaner.without(result, [dict(zip(("x", "y", "width", "height"), ball)) for ball in removable])
+                    if not removable:
+                        break
+                # Removing hallucinated balls must not damage
+                # the labelled ball. Only restore the interior, not the box corners.
+                for x, y, w, h in own:
+                    keep_ball = np.zeros((height, width), np.uint8)
+                    cv2.ellipse(keep_ball, (round(x+w/2), round(y+h/2)), (max(1, int(w/2)), max(1, int(h/2))), 0, 0, 360, 255, -1)
+                    result[keep_ball > 0] = image[keep_ball > 0]
+            if replaced and not direct and cleanup["rects"]:
+                residue = scene_swap.practice_mask(result.shape, cleanup, scaled)
+                if residue.any():
+                    # Clear all masked pixels before the neural fill, including its feathered border.
+                    result = cv2.inpaint(result, residue, 3, cv2.INPAINT_TELEA)
+                    cleaner.fill(result, residue)
+            _, practice = share_profile(frame, draft)
+            if practice and sport == "basketball":
+                mask = scene_swap.practice_mask(result.shape, practice, scaled)
+                if mask.any():
+                    cleaner.fill(result, mask)
             if scene or replaced:
                 look = [*look, *scene_swap.doubts(image, result, scaled, cleaner.find_people(result), bodies if replaced else None, swap["hall"])]
             look = [*look, *scene_swap.odd_balls(scaled, height)]
             file = names[identity] + ".jpg"
-            ok, encoded = cv2.imencode(".jpg", result, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            ok, encoded = cv2.imencode(".jpg", result, [int(cv2.IMWRITE_JPEG_QUALITY), 97, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444])
             if not ok:
                 continue
             (pictures / file).write_bytes(encoded.tobytes())
             items[identity] = {"id": identity, "video": video, "key": names[identity], "file": file, "width": width, "height": height, "replaced": replaced,
+                               "labels": [[a["category"], a["x"]/width, a["y"]/height, a["width"]/width, a["height"]/height] for a in scaled if a.get("category") in sport_categories(sport)],
                                "look": [[round(x / width, 4), round(y / height, 4), round(w / width, 4), round(h / height, 4)] for x, y, w, h in look],
                                "answer": None, "areas": (before.get(identity) or {}).get("areas") or []}
+            if direct:
+                quality = comfy.check(project_root, current, pictures / file)
+                items[identity]["quality"] = quality
+                if not quality["passed"]:
+                    items[identity]["answer"] = "out"
             if done % 10 == 9 or scene or replaced:
                 share_export.save_draft(project_root, {**draft, "items": list(items.values())})
     except RuntimeError as error:
         raise SystemExit(localized(args.language, f"FLUX konnte die Bilder nicht bearbeiten: {error}", f"FLUX could not edit the images: {error}")) from error
     finally:
+        if comfy is not None:
+            comfy.close()
         if flux is not None:
             flux.close()
     if todo and scene:
@@ -3200,10 +3367,15 @@ def export_dataset(args: argparse.Namespace) -> None:
         pictures = share_export.folder_of(project_root) / "pictures"
         by_id = {str(frame["id"]): frame for frame in frames}
         # Only what a person called good, and only while picture and boxes are still the ones they saw.
-        approved = {item["id"]: item for item in draft["items"] if item.get("answer") == "good" and item["id"] in by_id and (pictures / item["file"]).is_file()
+        approved = {item["id"]: item for item in draft["items"] if item.get("answer") == "good" and (item.get("quality") or {}).get("passed", True) and item["id"] in by_id and (pictures / item["file"]).is_file()
                     and item["key"] == share_key(project_root, by_id[item["id"]], draft)}
         left_out = len(frames) - len(approved)
-        frames = [frame for frame in frames if str(frame["id"]) in approved]
+        frames = [share_frame(frame, draft) for frame in frames if str(frame["id"]) in approved]
+        for frame in frames:
+            if not share_export.valid_geometry(frame):
+                raise SystemExit(localized(args.language,
+                    f"Bild {frame['id']}: Doppelte oder ungültige Box. Bitte vor dem Export korrigieren.",
+                    f"Frame {frame['id']}: duplicate or invalid box. Please correct before export."))
         if not frames:
             raise SystemExit(localized(args.language, "Noch kein Bild ist zum Weitergeben freigegeben.", "No image has been approved for sharing yet."))
     present = {annotation["category"] for frame in frames for annotation in frame.get("annotations", [])}
@@ -3263,10 +3435,12 @@ def export_dataset(args: argparse.Namespace) -> None:
                         privacy_clean.hide(image, areas)
                         fw, fh = max(frame_width, 1.0), max(frame_height, 1.0)
                         boxes = [a for a in boxes if not share_export.covered((a["x"] / fw, a["y"] / fh, a["width"] / fw, a["height"] / fh), areas)]
-                    ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
-                    if not ok:
-                        continue
-                    image_bytes = encoded.tobytes()
+                        ok, encoded = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 97])
+                        if not ok:
+                            continue
+                        image_bytes = encoded.tobytes()
+                    else:
+                        image_bytes = (pictures / item["file"]).read_bytes()
                 image_width = image_width or frame_width
                 image_height = image_height or frame_height
                 targets = []

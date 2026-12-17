@@ -3,8 +3,11 @@
 FLUX.2 klein paints them (flux_scene.py, in its own environment). The empty hall of a video is worked out from many of its
 pictures and painted anew a few times; nobody is in the picture FLUX gets for that. Then people, balls and goals with a box are put
 back where they were: smoothed by privacy_clean.py, or, where somebody confirmed that a video shows only adults,
-replaced by invented people. For that FLUX sees the real ones, so a likeness cannot be ruled out: a person
+replaced by invented people. FLUX sees the obscured figures, so a likeness cannot be ruled out: a person
 approves every picture, and whatever the checks here doubt is pointed out.
+
+For confirmed adults, the local ComfyUI basketball adapter can instead edit
+the spectator-free source directly. Its outputs still require human review.
 
 Runs in the ML environment (numpy, OpenCV).
 """
@@ -20,7 +23,7 @@ import cv2
 import numpy as np
 
 VERSION = 2
-PLAYERS_VERSION = 3  # raise this one when only new players change: halls that are done stay
+PLAYERS_VERSION = 9  # raise this one when only new players change: halls that are done stay
 NEAR = 0.35  # people taller than this share of the picture: FLUX changes them least, and they are the easiest to recognise
 GOAL_LIKENESS = 0.2
 SAME_PERSON = 20  # mean difference in colour levels, about what the same person gets from another light
@@ -44,6 +47,21 @@ COLOURS = {  # BGR
 }
 ALIKE = {"burgundy": {"red", "burgundy"}, "midnight navy": {"midnight navy"}, "dark green": {"green", "dark green"}, "golden yellow": {"golden yellow", "bright orange"},
          "bright orange": {"bright orange", "red", "golden yellow"}, "light blue": {"light blue", "blue"}, "white": {"white", "gray"}, "black": {"black", "midnight navy"}}
+
+
+def practice_mask(shape, regions, annotations):
+    """Camera-calibrated practice baskets only; never erase annotated objects."""
+    height, width = shape[:2]
+    mask = np.zeros((height, width), np.uint8)
+    if regions.get("size") != [width, height]:
+        return mask
+    for left, top, right, bottom in regions.get("rects", []):
+        if 0 <= left < right <= width and 0 <= top < bottom <= height:
+            mask[top:bottom, left:right] = 255
+    for item in annotations:
+        x, y, w, h = (float(item[key]) for key in ("x", "y", "width", "height"))
+        mask[max(0, int(y)-3):int(y+h)+4, max(0, int(x)-3):int(x+w)+4] = 0
+    return mask
 
 
 def place(sport: str) -> str:
@@ -80,7 +98,7 @@ def shirt_colours(image: Any, annotations: list[dict[str, Any]], kind: str = "pl
 def team_names(colours: list[tuple[float, float, float]]) -> list[str]:
     """The two shirt colours seen most often."""
     names = [colour_name(colour) for colour in colours]
-    ranked = sorted(set(names), key=names.count, reverse=True)
+    ranked = sorted(dict.fromkeys(names), key=names.count, reverse=True)
     return ranked[:2]
 
 
@@ -92,7 +110,7 @@ def player_prompt(sport: str, teams: list[str], referees: int) -> str:
     officials = "There is no referee: everybody wears one of the two team uniforms, nobody wears gray." if not referees else (
         f"{'Exactly one referee' if referees == 1 else 'Exactly two referees' if referees == 2 else 'The referees'} in gray shirt and black trousers, where a referee stands now. Everybody else wears one of the two team uniforms, never gray.")
     name = sport.replace("_", " ")
-    return (f"Photorealistic documentary {'indoor ' if sport in INDOOR else ''}{name} photo, candid natural motion, soft diffuse daylight. "
+    return (f"Photorealistic documentary {'indoor ' if sport in INDOOR else ''}{name} photo, wide game footage, candid natural motion. Preserve camera distance, motion softness and lighting. Reconstruct obscured heads at their original small size with realistic adult proportions. "
             "Replace each athlete and each referee with a different fictional adult, also those seen from behind: another hairstyle, hair length and hair colour for everybody. Give them distinctly different faces, "
             "different natural skin tones between individuals. Each individual has consistent complexion from face to arms to legs. Mix shaved heads, short tight curls, fair hair and dark cropped hair. "
             f"Exactly two uniform designs: replace {first} uniforms with solid {kits[0]} jerseys and matching shorts, "
@@ -283,7 +301,9 @@ class SceneSwapper:
         edited = self.flux.edit(scene[top:bottom, left:right], prompt, self.folder, 7, 2, seed)
         mask = np.zeros((height, width), np.float32)
         for x, y, w, h in people:
-            mask[int(max(0, y - 12)):int(y + h + 13), int(max(0, x - 12)):int(x + w + 13)] = 1
+            # Rounded shoulders prevent a rectangular patch of the old wall around a player.
+            cv2.rectangle(mask, (int(x), int(y)), (round(x + w), round(y + h)), 1.0, -1)
+        mask = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)))
         mask = cv2.GaussianBlur(mask, (0, 0), 5)
         for item in annotations:
             x, y, w, h = box(item)
@@ -303,7 +323,9 @@ class SceneSwapper:
         height, width = image.shape[:2]
         result = image.copy()
         for number, (x, y, across, down) in enumerate(sorted(heads, key=lambda head: head[3])):
-            side = int(min(height, width, max(5 * down, 160)))
+            # Include the shoulders for scale, keeping the head at the prompt's centre near edges.
+            space = min(2 * x, 2 * (width - x), y / 0.4, (height - y) / 0.6)
+            side = int(min(height, width, max(160, min(space, max(256, 10 * down)))))
             left, top = int(np.clip(x - side / 2, 0, width - side)), int(np.clip(y - side * 0.4, 0, height - side))
             area = np.s_[top:top + side, left:left + side]
             head = np.zeros((height, width), np.uint8)
@@ -323,6 +345,24 @@ class SceneSwapper:
                 mixed[ball > 0] = before[ball > 0]
             result[area] = mixed.clip(0, 255).astype(np.uint8)
         return result
+
+
+def smooth_heads(image: Any, heads: list[tuple[float, float, float, float]]) -> list[tuple[float, float, float, float]]:
+    """Flag featureless patches left by face masking, even if hair has texture."""
+    flat = []
+    for head in heads:
+        x, y, a, b = head
+        r = int(min(a, b) * 0.65)
+        if r < 8:
+            continue
+        patch = image[max(0, round(y)-r):round(y)+r, max(0, round(x)-r):round(x)+r]
+        if not patch.size:
+            continue
+        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        variance = cv2.blur(gray**2, (7, 7)) - cv2.blur(gray, (7, 7))**2
+        if np.percentile(variance, 20) < 30:
+            flat.append(head)
+    return flat
 
 
 def large_heads(people: list[Box], heads: list[tuple[float, float, float, float]], height: int) -> tuple[list[tuple[float, float, float, float]], list[Box]]:
@@ -353,6 +393,23 @@ def wrong_shirts(image: Any, annotations: list[dict[str, Any]]) -> list[Box]:
     return places
 
 
+def unmatched_people(people: list[Box], found: list[Box]) -> list[Box]:
+    from privacy_clean import overlap
+
+    places = []
+    # A detection cannot confirm two overlapping labels, or vice versa.
+    matched, used = set(), set()
+    pairs = sorted(((overlap(own, person)[0], i, j) for i, own in enumerate(people)
+                    for j, person in enumerate(found)), reverse=True)
+    for score, i, j in pairs:
+        if score >= 0.5 and i not in matched and j not in used:
+            matched.add(i)
+            used.add(j)
+    places += [own for i, own in enumerate(people) if i not in matched]
+    places += [person for j, person in enumerate(found) if j not in used]
+    return places
+
+
 def doubts(original: Any, result: Any, annotations: list[dict[str, Any]], found: list[Box], bodies: Any, hall: bool) -> list[Box]:
     """Places somebody should look at: a box without its person, a person without a box, hardly any change, a goal that is gone.
     `bodies` (0..1 for every pixel, None without new players) tells where people are: the new hall around them is no change."""
@@ -363,14 +420,15 @@ def doubts(original: Any, result: Any, annotations: list[dict[str, Any]], found:
     part = lambda image, area: image[int(max(0, area[1])):int(area[1] + area[3]) + 1, int(max(0, area[0])):int(area[0] + area[2]) + 1]  # noqa: E731
     places = []
     if bodies is not None:
-        places += [own for own in people if not any(overlap(own, person)[0] >= 0.5 for person in found)]
+        places += unmatched_people(people, found)
         for own in people:
             before, after, body = (cv2.resize(part(image, own), (32, 64), interpolation=cv2.INTER_AREA).astype(float) for image in (original, result, bodies))
             if body.sum() and (np.abs(before - after).mean(axis=2) * body).sum() / body.sum() < SAME_PERSON:
                 places.append(own)
         places += wrong_shirts(result, annotations)
         places += [own for own in people if own[3] > NEAR * original.shape[0]]
-    places += [person for person in found if not any(overlap(person, own)[1] >= 0.5 for own in people)]
+    else:
+        places += [person for person in found if not any(overlap(person, own)[1] >= 0.5 for own in people)]
     if hall:
         for item in annotations:
             if item.get("category") in ("hoop", "goal", "goalpost"):

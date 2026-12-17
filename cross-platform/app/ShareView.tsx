@@ -3,7 +3,7 @@ import { ExportResult } from './ExportDialog';
 import type { Language, Trainer } from './useTrainer';
 
 type Area = [number, number, number, number]; // shares of the picture: x, y, width, height
-type Item = { id: string; key: string; video: string; videoName: string; width: number; height: number; look: Area[]; areas: Area[]; answer: 'good' | 'out' | null; replaced?: boolean };
+type Item = { quality?: { passed: boolean; labels: string; change: string } | null; id: string; key: string; video: string; videoName: string; width: number; height: number; labels?: [string, ...Area][] | null; look: Area[]; areas: Area[]; answer: 'good' | 'out' | null; replaced?: boolean };
 type Swap = { hall: boolean; court: boolean; players: boolean; adults: string[] };
 type Info = { items: Item[]; videoAreas: Record<string, Area[]>; swap?: Partial<Swap>; adults?: string[]; indoor?: boolean; flux?: 'ready' | 'download' | 'computer' | 'space'; videos?: { id: string; name: string }[] };
 
@@ -60,6 +60,7 @@ export default function ShareView({ trainer }: { trainer: Trainer }) {
   const s = text[language];
   const [info, setInfo] = useState<Info | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
+  const [showLabels, setShowLabels] = useState(true);
   const [original, setOriginal] = useState(false);
   const [scope, setScope] = useState<'picture' | 'video'>('picture');
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +85,7 @@ export default function ShareView({ trainer }: { trainer: Trainer }) {
   }
   const change = (id: string, patch: Partial<Item>) => setInfo((now) => now && { ...now, items: now.items.map((entry) => entry.id === id ? { ...entry, ...patch } : entry) });
   async function answer(value: 'good' | 'out') {
+    if (value === 'good' && item?.quality?.passed === false) return;
     if (!item || isWorking || !await attempt(() => post('/api/share/answer', { id: item.id, answer: value }))) return;
     change(item.id, { answer: value });
     const place = items.indexOf(item);
@@ -144,7 +146,7 @@ export default function ShareView({ trainer }: { trainer: Trainer }) {
 
   return <div className="steps-editor asking hard share">
     <div className="steps-work">
-      <Picture key={item.id} item={item} src={original ? `${api}/api/frame?id=${encodeURIComponent(item.id)}&v=${item.key}` : `${api}/api/share/image?id=${encodeURIComponent(item.id)}&v=${item.key}`} areas={[...item.areas, ...(info.videoAreas[item.video] ?? [])]} label={s.image} loupe={s.loupe} onArea={(area) => void cover([...own, area])} />
+      <Picture showLabels={showLabels} key={item.id} item={item} src={original ? `${api}/api/frame?id=${encodeURIComponent(item.id)}&v=${item.key}` : `${api}/api/share/image?id=${encodeURIComponent(item.id)}&v=${item.key}`} areas={[...item.areas, ...(info.videoAreas[item.video] ?? [])]} label={s.image} loupe={s.loupe} onArea={(area) => void cover([...own, area])} />
       <div className="hard-bar">{strip}{again}{create}</div>
     </div>
     <aside className="steps-question">
@@ -154,7 +156,13 @@ export default function ShareView({ trainer }: { trainer: Trainer }) {
         <button data-hint={s.shownHint} type="button" className={original ? '' : 'active'} aria-pressed={!original} onClick={(event) => compare(event, false)}>{s.shown}</button>
         <button data-hint={s.originalHint} type="button" className={original ? 'active' : ''} aria-pressed={original} onClick={(event) => compare(event, true)}>{s.original}</button>
       </div>
-      <button data-hint={s.goodHint} type="button" className="primary-button" disabled={isWorking} onClick={() => void answer('good')}>{s.good} <kbd>Enter</kbd></button>
+      {item.labels && <label><input type="checkbox" role="switch" checked={showLabels} onChange={event => setShowLabels(event.target.checked)} /> {{ de: 'Labels prüfen', en: 'Check labels', es: 'Revisar etiquetas', fr: 'Vérifier les annotations' }[language]}</label>}
+      {item.quality && <div role="status">
+        <strong>ComfyUI · {item.quality.passed ? s.shown : s.out}</strong>
+        <p>{item.quality.labels}</p><p>{item.quality.change}</p>
+        {!item.quality.passed && <p>{{ de: 'Beim erneuten Vorbereiten wird eine neue Variante erzeugt.', en: 'Prepare again to generate another version.', es: 'Vuelve a preparar para generar otra versión.', fr: 'Relancez la préparation pour générer une autre version.' }[language]}</p>}
+      </div>}
+      <button data-hint={s.goodHint} type="button" className="primary-button" disabled={isWorking || item.quality?.passed === false} onClick={() => void answer('good')}>{s.good} <kbd>Enter</kbd></button>
       <button data-hint={s.outHint} type="button" className="secondary-button" disabled={isWorking} onClick={() => void answer('out')}>{s.out} <kbd>0</kbd></button>
       <p>{s.cover}</p>
       <div className="segmented" role="group" aria-label={s.scope}>
@@ -170,7 +178,7 @@ export default function ShareView({ trainer }: { trainer: Trainer }) {
 }
 
 /** The cleaned picture with everything covered by hand; dragging covers more. Below it, what is under the pointer, enlarged. */
-function Picture({ item, src, areas, label, loupe, onArea }: { item: Item; src: string; areas: Area[]; label: string; loupe: string; onArea: (area: Area) => void }) {
+function Picture({ showLabels, item, src, areas, label, loupe, onArea }: { showLabels: boolean; item: Item; src: string; areas: Area[]; label: string; loupe: string; onArea: (area: Area) => void }) {
   const { width, height } = item;
   const svg = useRef<SVGSVGElement>(null);
   const start = useRef<[number, number] | null>(null);
@@ -184,7 +192,17 @@ function Picture({ item, src, areas, label, loupe, onArea }: { item: Item; src: 
     return [Math.min(1, Math.max(0, point.x / width)), Math.min(1, Math.max(0, point.y / height))];
   }
   const cover = (area: Area, key: string | number, className: string) => <rect key={key} className={className} x={area[0] * width} y={area[1] * height} width={area[2] * width} height={area[3] * height} vectorEffect="non-scaling-stroke" />;
-  const shapes = <><image href={src} width={width} height={height} />{areas.map((area, index) => cover(area, index, 'share-cover'))}</>;
+  const shapes = <><image href={src} width={width} height={height} />{areas.map((area, index) => cover(area, index, 'share-cover'))}
+    {showLabels && item.labels?.map(([name, x, y, w, h], i) => {
+      // Mirror share_export.covered, including its strict half-area threshold.
+      if (areas.some(([a,b,c,d]) => Math.max(0, Math.min(x+w,a+c)-Math.max(x,a)) * Math.max(0, Math.min(y+h,b+d)-Math.max(y,b)) > w*h/2)) return null;
+      const color = name === 'ball' || name === 'puck' ? '#ff90db' : '#50ffdc';
+      const size = width / 145;
+      return <g key={i} pointerEvents="none">
+        <rect x={x*width} y={y*height} width={w*width} height={h*height} fill="none" stroke={color} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        <text x={x*width} y={Math.max(size, y*height-size/4)} fontSize={size} fill={color} stroke="#101720" strokeWidth={size/5} paintOrder="stroke">{name}</text>
+      </g>;
+    })}</>;
   const tall = height * 0.3, wide = tall * 3;
   return <>
     <svg ref={svg} className="hard-picture" role="img" aria-label={label} viewBox={`0 0 ${width} ${height}`}

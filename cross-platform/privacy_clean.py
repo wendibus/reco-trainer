@@ -21,7 +21,7 @@ from typing import Any, Iterable
 
 PERSON_CATEGORIES = {"player", "goalkeeper", "referee"}
 PROTECTED_CATEGORIES = {"ball", "puck"}
-VERSION = 1  # raise it when pictures have to be cleaned again
+VERSION = 2  # raise it when pictures have to be cleaned again
 Box = tuple[float, float, float, float]  # x, y, width, height
 
 
@@ -196,10 +196,10 @@ class Cleaner:
         import numpy as np
 
         height, width = mask.shape
-        count, groups, stats, _centres = cv2.connectedComponentsWithStats(cv2.dilate(mask, np.ones((15, 15), np.uint8)))
+        count, groups, stats, _centres = cv2.connectedComponentsWithStats(cv2.dilate(mask, np.ones((29, 29), np.uint8)))
         for index in range(1, count):
             x, y, w, h = stats[index][:4]
-            side = max(256, int(1.7 * max(w, h)))
+            side = max(512, int(1.85 * max(w, h)))
             left, top = max(0, min(width - side, x + w // 2 - side // 2)), max(0, min(height - side, y + h // 2 - side // 2))
             area = np.s_[top:min(height, top + side), left:min(width, left + side)]
             wanted = ((mask[area] > 0) & (groups[area] == index)).astype(np.uint8)
@@ -213,9 +213,10 @@ class Cleaner:
             patch = image[area]
             small = cv2.resize(patch[..., ::-1], (512, 512), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
             holes = (cv2.resize((mask[area] > 0).astype(np.float32), (512, 512), interpolation=cv2.INTER_AREA) > 0).astype(np.float32)
+            holes = cv2.dilate(holes, np.ones((3, 3), np.uint8))
             filled = self.fill_model.run(None, {"image": small.transpose(2, 0, 1)[None], "mask": holes[None, None]})[0][0].transpose(1, 2, 0)[..., ::-1]
             filled = cv2.resize(filled, (patch.shape[1], patch.shape[0]), interpolation=cv2.INTER_CUBIC).clip(0, 255)
-            share = np.minimum(cv2.distanceTransform(wanted, cv2.DIST_L2, 5) / 3, 1)[..., None]
+            share = np.minimum(cv2.distanceTransform(wanted, cv2.DIST_L2, 5) / 5, 1)[..., None]
             image[area] = (filled * share + patch * (1 - share)).astype(np.uint8)
 
     def without(self, image: Any, items: list[dict[str, Any]]) -> Any:
@@ -287,8 +288,8 @@ class Cleaner:
 
         gone = blank()
         for x, y, w, h in others:
-            edge = max(6.0, h * 0.08)
-            gone[int(max(0, y - edge)):int(y + h + edge * 1.3), int(max(0, x - edge)):int(x + w + edge)] = 255
+            edge = min(36.0, max(10.0, h * 0.13))
+            gone[int(max(0, y - edge)):int(y + h + edge * 2), int(max(0, x - edge)):int(x + w + edge)] = 255
         for item in annotations:
             x, y, w, h = box(item)
             gone[int(max(0, y - 3)):int(y + h + 4), int(max(0, x - 3)):int(x + w + 4)] = 0

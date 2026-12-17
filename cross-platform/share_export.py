@@ -84,11 +84,29 @@ def covered(box: tuple[float, float, float, float], areas: list[list[float]]) ->
     return any(max(0.0, min(x + w, a + c) - max(x, a)) * max(0.0, min(y + h, b + d) - max(y, b)) > 0.5 * w * h for a, b, c, d in areas)
 
 
+def valid_geometry(frame: dict) -> bool:
+    """Reject the entire image: dropping a bad box would create an unlabelled example."""
+    seen = set()
+    try:
+        width, height = float(frame["width"]), float(frame["height"])
+        for a in frame.get("annotations", []):
+            x, y, w, h = (float(a[k]) for k in ("x", "y", "width", "height"))
+            if not (0 <= x < x+w <= width and 0 <= y < y+h <= height):
+                return False
+            key = (a["category"], x, y, w, h)
+            if key in seen:
+                return False
+            seen.add(key)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
 def share_info() -> dict:
     root, project = opened()
     names = {str(frame.get("videoID")): str(frame.get("videoName") or "") for frame in project.get("frames") or []}
     draft = load_draft(root)
-    return {"items": [{**{key: item.get(key) for key in ("id", "key", "video", "width", "height", "look", "answer", "replaced")}, "areas": item.get("areas") or [], "videoName": names.get(str(item.get("video")), "")} for item in draft["items"]],
+    return {"items": [{**{key: item.get(key) for key in ("id", "key", "video", "width", "height", "look", "answer", "replaced", "labels", "quality")}, "areas": item.get("areas") or [], "videoName": names.get(str(item.get("video")), "")} for item in draft["items"]],
             "videoAreas": draft["videoAreas"], "swap": swap_of(draft), "adults": sorted(adults_of(draft)), "indoor": project.get("sport") in INDOOR, "flux": flux_state(root),
             "videos": [{"id": key, "name": name} for key, name in names.items()]}
 
@@ -130,6 +148,8 @@ def share_answer(payload: dict) -> None:
         else:
             if payload.get("answer") not in ANSWERS:
                 raise RuntimeError("unknown answer")
+            if payload.get("answer") == "good" and (item.get("quality") or {}).get("passed") is False:
+                raise RuntimeError(localized("Automatische Prüfung fehlgeschlagen. Bitte neu erzeugen.", "Automatic checks failed. Regenerate this picture.", "La comprobación falló. Vuelve a generar la imagen.", "Échec de la vérification. Régénérez cette image."))
             item["answer"] = payload.get("answer")
         save_draft(root, draft)
 

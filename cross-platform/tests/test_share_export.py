@@ -61,6 +61,39 @@ class Pose:
 
 
 class PlaceTests(unittest.TestCase):
+    def test_reviewed_player_is_scoped_to_one_frame_and_size(self):
+        frame = {"id":"one","width":400,"height":280,"annotations":[BALL]}
+        draft = {"profile":{"corrections":{"one":{"size":[400,280],"players":[PLAYER]}}}}
+        corrected = ml_worker.share_frame(frame, draft)
+        self.assertEqual(corrected["annotations"], [BALL, PLAYER])
+        self.assertEqual(ml_worker.share_frame(corrected, draft), corrected)
+        self.assertEqual(ml_worker.share_frame(dict(frame, width=800), draft)["annotations"], [BALL])
+        self.assertEqual(frame["annotations"], [BALL])
+
+    def test_background_official_only_for_the_selected_picture(self):
+        official = dict(PLAYER, category="referee")
+        frame = {"id": "test", "annotations": [official, BALL]}
+        draft = {"profile": {"backgroundOfficials": {"test": ["p", "b"]}}}
+        self.assertEqual(ml_worker.background_cleanup(frame, draft, 400, 280)["rects"], [[88, 44, 172, 250]])
+        self.assertEqual(ml_worker.share_frame(frame, draft)["annotations"], [BALL])
+        self.assertEqual(ml_worker.share_frame(dict(frame, id="other"), draft)["annotations"], [official, BALL])
+
+    def test_bad_geometry_blocks_anonymized_export(self):
+        frame = {"width": 400, "height": 280, "annotations": [PLAYER, BALL]}
+        self.assertTrue(share_export.valid_geometry(frame))
+        for bad in (PLAYER, dict(BALL, width=0), dict(BALL, x=-1), dict(BALL, height=300), dict(BALL, y=float("nan"))):
+            self.assertFalse(share_export.valid_geometry({**frame, "annotations": [PLAYER, bad]}))
+
+    def test_head_conflict_requires_pose_evidence(self):
+        heads = [(100, 50, 12, 14)]
+        self.assertEqual(ml_worker.head_conflicts([(100, 120, 25, 30)], heads), [])
+        self.assertEqual(ml_worker.head_conflicts([(90, 35, 20, 30)], heads), [(100, 50, 12, 18)])
+
+    def test_suspected_ball_never_erases_a_person_or_label(self):
+        for x in (110, 156, 165):  # on a head, touching, or within the fill margin
+            self.assertFalse(ml_worker.removable_ball((x, 65, 14, 14), [PLAYER]))
+        self.assertTrue(ml_worker.removable_ball((210, 65, 14, 14), [PLAYER]))
+
     def test_a_person_cut_off_by_a_part_counts_once(self):
         whole, cut = (100.0, 100.0, 50.0, 120.0), (100.0, 100.0, 20.0, 120.0)
         self.assertEqual(privacy_clean.merge_people([(0.99, True, cut), (0.4, False, whole)]), [whole])
@@ -135,6 +168,20 @@ class Flux:
 
 @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
 class SceneTests(unittest.TestCase):
+    def test_overlapping_people_require_distinct_detections(self):
+        import scene_swap
+        a, b = (10, 10, 50, 90), (18, 12, 50, 90)
+        self.assertEqual(scene_swap.unmatched_people([a, b], [a]), [b])
+        self.assertEqual(scene_swap.unmatched_people([a], [b, a]), [b])
+        self.assertEqual(scene_swap.unmatched_people([a, b], [b, a]), [])
+
+    def test_only_featureless_heads_need_repair(self):
+        import scene_swap
+        image = noise()
+        image[50:100, 50:100] = 128
+        heads = [(75, 75, 18, 19), (150, 75, 18, 19)]
+        self.assertEqual(scene_swap.smooth_heads(image, heads), heads[:1])
+
     def test_a_near_head_is_painted_without_seeing_the_real_one(self):
         import scene_swap
         near, far = (100.0, 60.0, 60.0, 180.0), (300.0, 100.0, 12.0, 30.0)
@@ -203,6 +250,8 @@ class SceneTests(unittest.TestCase):
         boxes = [(item["x"], item["y"], item["width"], item["height"]) for item in self.PEOPLE]
         other = np.full_like(image, (40, 190, 235))
         self.assertEqual(scene_swap.doubts(image, other, self.PEOPLE, boxes, np.ones((280, 400)), False), [])
+        self.assertIn(boxes[0], scene_swap.doubts(image, other, self.PEOPLE + [self.PEOPLE[0]], boxes, np.ones((280, 400)), False))
+        self.assertIn(boxes[0], scene_swap.doubts(image, other, self.PEOPLE, boxes + [boxes[0]], np.ones((280, 400)), False))
         self.assertEqual(scene_swap.doubts(image, other, self.PEOPLE, boxes[1:] + [(5.0, 5.0, 10.0, 30.0)], np.ones((280, 400)), False), [boxes[0], (5.0, 5.0, 10.0, 30.0)])
         self.assertEqual(scene_swap.doubts(image, image, self.PEOPLE, boxes, np.ones((280, 400)), False), boxes)  # hardly changed
         self.assertEqual(scene_swap.doubts(image, image, self.PEOPLE, boxes, None, False), [])
@@ -244,6 +293,9 @@ class FluxSetupTests(unittest.TestCase):
 
 class DraftTests(unittest.TestCase):
     def setUp(self):
+        adapter = mock.patch.object(ml_worker, "comfy_adapter", return_value=None)
+        self.adapter = adapter.start()
+        self.addCleanup(adapter.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -283,6 +335,41 @@ class DraftTests(unittest.TestCase):
         return self.run_command(ml_worker.export_dataset, formats="yolo,coco", draft=True, zip=True, app_version="1")
 
     @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
+    def test_camera_profile_and_lossless_transfer(self):
+        import scene_swap
+        frame = self.frames[0]
+        frame["timestamp"] = 0.0
+        self.save()
+        self.clean()
+        draft = share_export.load_draft(self.root)
+        prior = ml_worker.share_key(self.root, frame, draft)
+        draft["profile"] = {"backgroundPlayers": {"v1-0": ["p", "b"]}}
+        self.assertNotEqual(prior, ml_worker.share_key(self.root, frame, draft))
+        self.assertEqual(ml_worker.share_frame(frame, draft)["annotations"], [BALL])
+        self.assertEqual(len(frame["annotations"]), 2)
+        share_export.save_draft(self.root, draft)
+        self.assertEqual(self.clean()[0]["new"], 1)
+        share_export.share_answer({"id":"v1-0","answer":"good"})
+        item = share_export.load_draft(self.root)["items"][0]
+        self.assertEqual([a[0] for a in item["labels"]], ["ball"])
+        approved = (share_export.folder_of(self.root) / "pictures" / item["file"]).read_bytes()
+        result = self.export()
+        self.assertEqual(result["annotations"], 1)
+        with zipfile.ZipFile(result["zip"]) as archive:
+            photos = [archive.read(name) for name in archive.namelist() if name.endswith(".jpg")]
+            self.assertEqual(photos, [approved, approved])
+        camera = {"size":[400,280], "rects":[[90,40,180,210]]}
+        draft["swap"]["hall"] = True
+        draft["profile"]["practiceHoops"] = {"v1": camera}
+        key = ml_worker.share_key(self.root, frame, draft)
+        share_export.save_draft(self.root, draft)
+        self.assertEqual(key, ml_worker.share_key(self.root, frame, share_export.load_draft(self.root)))
+        mask = scene_swap.practice_mask((280,400,3), camera, [BALL])
+        self.assertEqual(mask[72,130], 0)
+        self.assertEqual(mask[55,95], 255)
+        self.assertFalse(scene_swap.practice_mask((280,410,3), camera, []).any())
+
+    @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
     def test_only_approved_and_unchanged_pictures_leave_the_project(self):
         self.assertEqual(self.clean(), ({"images": 6, "new": 6, "look": 0}, 6))
         with self.assertRaises(SystemExit):
@@ -307,6 +394,26 @@ class DraftTests(unittest.TestCase):
         self.assertEqual((answers["v1-0"], answers["v1-1"], answers["v3-1"]), ("good", None, "out"))
 
     @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
+    def test_comfy_uses_source_and_rejects_bad_matches(self):
+        import scene_swap
+        self.adapter.return_value = self.root
+        session = mock.Mock()
+        session.render.side_effect = lambda root, frame, background, image: image // 2
+        session.check.return_value = {"passed": False, "labels": "missing", "change": "OK"}
+        with mock.patch.object(ml_worker, "start_comfy", return_value=session), mock.patch.object(scene_swap, "Flux", side_effect=AssertionError):
+            self.clean(hall=True, court=True, players=True, adults='["v1","v2","v3"]')
+            self.assertEqual(session.render.call_count, 6)
+            source = cv2.imread(str(self.root / self.frames[-1]["relativePath"]))
+            self.assertTrue(np.array_equal(session.render.call_args.args[-1], source))
+            session.close.assert_called_once()
+            self.assertTrue(all(i["answer"] == "out" for i in share_export.share_info()["items"]))
+            with self.assertRaises(RuntimeError):
+                share_export.share_answer({"id":"v1-0","answer":"good"})
+            session.check.return_value = {"passed": True, "labels": "OK", "change": "OK"}
+            self.assertEqual(self.clean(hall=True, court=True, players=True, adults='["v1","v2","v3"]')[0]["new"], 6)
+            self.assertTrue(all(i["answer"] is None for i in share_export.share_info()["items"]))
+
+    @unittest.skipUnless(HAS_CV, "OpenCV / numpy are not installed")
     def test_new_players_only_where_everybody_is_confirmed_to_be_an_adult(self):
         import scene_swap
         self.clean()
@@ -316,7 +423,7 @@ class DraftTests(unittest.TestCase):
         flux, shapes = Flux(), types.SimpleNamespace(predict=lambda images, threshold: [types.SimpleNamespace(xyxy=[], class_id=[], mask=None) for _ in images])
         with mock.patch.object(scene_swap, "Flux", lambda _python, _folder, _prompts: flux), mock.patch.object(scene_swap, "load", lambda _device, flux, folder: scene_swap.SceneSwapper(shapes, flux, folder)):
             self.assertEqual(self.clean(players=True, adults='["v2"]')[0]["new"], 2)  # the others are as before
-            self.assertEqual(len(flux.calls), 2)
+            self.assertEqual(len(flux.calls), 4)  # two variants per frame for the extra ball on a player
             self.assertTrue(all("adult" in prompt and start == 2 for _image, prompt, _steps, start in flux.calls))
             items = {item["id"]: item for item in share_export.share_info()["items"]}
             self.assertEqual({key for key, item in items.items() if item["replaced"]}, {"v2-0", "v2-1"})
@@ -326,7 +433,7 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(share_export.share_info()["videoAreas"], {})
             flux.calls.clear()
             self.assertEqual(self.clean(hall=True, court=True, players=True, adults='["v2"]')[0]["new"], 6)
-            self.assertEqual(len(flux.calls), 8)  # a hall for every picture (too few for a shared one) and two with players
+            self.assertEqual(len(flux.calls), 10)  # six halls, two roster variants on each of two frames
             self.assertEqual(self.clean(hall=True, court=True, players=True, adults='["v2"]')[0]["new"], 0)
         for frame in self.frames[::2]:
             share_export.share_answer({"id": frame["id"], "answer": "good"})
