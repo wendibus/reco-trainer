@@ -8,6 +8,23 @@ type Item = { title: string; text: string };
  *  number in the header opens it again. Add the next version's entry at the top. */
 export const WHATS_NEW: { version: string; items: Record<Language, Item[]> }[] = [
   {
+    version: '0.38.6',
+    items: {
+      de: [
+        { title: 'Beta-Versionen erhalten', text: 'Wer neue Funktionen früh ausprobieren will, schaltet „🧪 Beta“ oben rechts ein (auf dem Mac im Menü „Reco Trainer“). Beta-Versionen sind work in progress. Erscheint eine reguläre Version mit höherer Nummer, bekommst du sie und bist automatisch zurück auf der regulären Version.' },
+      ],
+      en: [
+        { title: 'Receive beta versions', text: 'To try new features early, turn on “🧪 Beta” at the top right (on the Mac in the “Reco Trainer” menu). Beta versions are work in progress. When a regular version with a higher number comes out, you get it and are back on the regular version automatically.' },
+      ],
+      es: [
+        { title: 'Recibir versiones beta', text: 'Para probar funciones nuevas antes, activa «🧪 Beta» arriba a la derecha (en el Mac, en el menú «Reco Trainer»). Las versiones beta son trabajo en curso. Cuando salga una versión normal con un número mayor, la recibirás y volverás automáticamente a la versión normal.' },
+      ],
+      fr: [
+        { title: 'Recevoir les versions bêta', text: 'Pour essayer les nouveautés plus tôt, activez « 🧪 Bêta » en haut à droite (sur Mac, dans le menu « Reco Trainer »). Les versions bêta sont un travail en cours. Quand une version normale avec un numéro plus élevé paraît, vous la recevez et revenez automatiquement à la version normale.' },
+      ],
+    },
+  },
+  {
     version: '0.38.5',
     items: {
       de: [

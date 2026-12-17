@@ -10,6 +10,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var webView: WKWebView!
     private var activePayload: Payload?
     private var updateCheckRunning = false
+    private var betaItem: NSMenuItem?
+
+    /// Beta channel: betas are GitHub pre-releases. Whoever turns this on gets the newest release, beta or stable;
+    /// once a stable version newer than the last installed beta runs, the switch goes off again.
+    private static let betaKey = "betaUpdates"
+    private static let lastBetaKey = "lastBetaVersion"
+    private var betaUpdates: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.betaKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.betaKey); betaItem?.state = newValue ? .on : .off }
+    }
 
     private static let releasesPage = URL(string: "https://github.com/wendibus/reco-trainer/releases/latest")!
 
@@ -68,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 try await worker.start(payload: payload)
                 activePayload = payload
                 loadInterface()
+                endBetaIfOver(installed: payload.version)
                 store.prune(keeping: 2, protecting: [payload.version])
                 Task { await checkForUpdates(userInitiated: false) }
                 return
@@ -110,7 +121,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         updateCheckRunning = true
         defer { updateCheckRunning = false }
         do {
-            let release = try await Updater.fetchLatestRelease()
+            guard let release = try await Updater.fetchRelease(includeBeta: betaUpdates) else {
+                if userInitiated {
+                    inform(L("Reco Trainer ist auf dem neuesten Stand (Version \(installed)).",
+                             "Reco Trainer is up to date (version \(installed))."))
+                }
+                return
+            }
             switch UpdatePlanner.decide(release: release, installedVersion: installed, allowFileURLs: Updater.allowsFileURLs) {
             case .upToDate:
                 if userInitiated {
@@ -132,7 +149,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                     return
                 }
                 guard confirm(
-                    L("Version \(version) ist verfügbar. Jetzt installieren?", "Version \(version) is available. Install now?"),
+                    release.prerelease
+                        ? L("Beta-Version \(version) ist verfügbar (work in progress). Jetzt installieren?",
+                            "Beta version \(version) is available (work in progress). Install now?")
+                        : L("Version \(version) ist verfügbar. Jetzt installieren?", "Version \(version) is available. Install now?"),
                     ok: L("Installieren", "Install"), cancel: L("Später", "Later")
                 ) else { return }
                 if await worker.isBusy() {
@@ -143,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 window.title = L("Reco Trainer – installiere Update …", "Reco Trainer – installing update …")
                 defer { window.title = "Reco Trainer" }
                 let payload = try await Updater.install(zip: zip, signature: signature, into: store)
+                if release.prerelease { UserDefaults.standard.set(payload.version, forKey: Self.lastBetaKey) }
                 await restart(with: payload)
             }
         } catch PayloadError.launcherTooOld(let required) {
@@ -158,12 +179,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
+    /// A stable version newer than the last beta is running: back on stable, the beta switch goes off.
+    private func endBetaIfOver(installed: String) {
+        let lastBeta = UserDefaults.standard.string(forKey: Self.lastBetaKey)
+        guard UpdatePlanner.betaIsOver(installedVersion: installed, lastBeta: lastBeta) else { return }
+        UserDefaults.standard.removeObject(forKey: Self.lastBetaKey)
+        guard betaUpdates else { return }
+        betaUpdates = false
+        inform(L("Du nutzt jetzt die reguläre Version \(installed). „Beta-Versionen erhalten“ wurde ausgeschaltet.",
+                 "You are now on the regular version \(installed). “Receive Beta Versions” was turned off."))
+    }
+
+    @objc private func toggleBetaUpdates() {
+        if betaUpdates {
+            betaUpdates = false
+            inform(L("Beta ist aus. Du behältst deine jetzige Version, bis eine reguläre Version mit höherer Nummer erscheint.",
+                     "Beta is off. You keep your current version until a regular version with a higher number comes out."))
+            return
+        }
+        guard confirm(
+            L("Beta-Versionen sind work in progress: Funktionen können unfertig sein, sich noch ändern oder wieder verschwinden. Sichere deine Projekte, bevor du eine Beta installierst.\n\nWenn eine neue reguläre Version mit höherer Nummer erscheint, bekommst du sie und gehst damit automatisch zurück zur regulären Version.",
+              "Beta versions are work in progress: features may be unfinished, may still change or may disappear again. Back up your projects before installing a beta.\n\nWhen a new regular version with a higher number comes out, you get it and return to the regular version automatically."),
+            ok: L("Beta-Versionen erhalten", "Receive Beta Versions"), cancel: L("Abbrechen", "Cancel")
+        ) else { return }
+        betaUpdates = true
+        Task { await checkForUpdates(userInitiated: true) }
+    }
+
     private func restart(with payload: Payload) async {
         worker.stop()
         do {
             try await worker.start(payload: payload)
             activePayload = payload
             loadInterface()
+            endBetaIfOver(installed: payload.version)
         } catch {
             store.markBad(version: payload.version)
             await launchWorkerAndLoad()
@@ -207,6 +256,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let updates = appMenu.addItem(withTitle: L("Nach Updates suchen …", "Check for Updates…"),
                                       action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
         updates.target = self
+        let beta = appMenu.addItem(withTitle: L("Beta-Versionen erhalten", "Receive Beta Versions"),
+                                   action: #selector(toggleBetaUpdates), keyEquivalent: "")
+        beta.target = self
+        beta.state = betaUpdates ? .on : .off
+        betaItem = beta
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: L("Reco Trainer ausblenden", "Hide Reco Trainer"),
                         action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")

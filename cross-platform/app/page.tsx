@@ -22,6 +22,7 @@ import { MAX_ZOOM, MIN_ZOOM, clampZoom, screenPixels, steppedZoom, viewBox as fr
 import WhatsNew, { whatsNewFor } from './WhatsNew';
 import RecoExportDialog, { recoExportText } from './RecoExportDialog';
 import ConsistencyReview, { consistencyProposal, reviewListText, type ReviewAnnotation } from './ConsistencyReview';
+import { BETA_UPDATES_KEY, LAST_BETA_KEY, RELEASE_CHANNEL, betaIsOver, channelText, isNewerVersion, pickRelease, versionOf, type GithubRelease } from './updateChannel';
 
 type Platform = 'mac' | 'windows' | 'linux';
 type Language = 'de' | 'en' | 'es' | 'fr';
@@ -75,7 +76,7 @@ const DEFAULT_API = import.meta.env.DEV ? 'http://127.0.0.1:8766' : window.locat
 // Single source of truth for this web UI's own version - bump alongside
 // VERSION in cross-platform/scripts/package-platforms.sh at every release.
 // Compared against GitHub's latest release tag to power the update banner.
-const CURRENT_VERSION = '0.38.5';
+const CURRENT_VERSION = '0.38.6';
 const WHATS_NEW_SEEN_KEY = 'reco-whats-new-seen-v1';
 // One clearly different colour per class, so boxes can be told apart at a glance.
 // Auto-label suggestions are dashed (not recoloured), so the colour always means the class.
@@ -86,29 +87,8 @@ const CATEGORY_COLORS: Record<string, string> = {
 const categoryColor = (category: string) => CATEGORY_COLORS[category] ?? '#5b6475';
 const LATEST_RELEASE_API = 'https://api.github.com/repos/wendibus/reco-trainer/releases/latest';
 const LATEST_RELEASE_PAGE = 'https://github.com/wendibus/reco-trainer/releases/latest';
+const ALL_RELEASES_API = 'https://api.github.com/repos/wendibus/reco-trainer/releases?per_page=30';
 const DISMISSED_UPDATE_KEY = 'reco-dismissed-update-version-v1';
-
-// Splits a version string like "v0.12.13" or "0.12.13" into [0, 12, 13]. A
-// non-numeric component falls back to 0 rather than throwing.
-function parseVersionComponents(raw: string): number[] {
-  const withoutPrefix = raw.replace(/^v\.?/i, '');
-  return withoutPrefix.split('.').map((part) => Number.parseInt(part, 10) || 0);
-}
-
-// True when `remote` denotes a strictly newer version than `local`, comparing
-// major/minor/patch (and beyond) component by component. A missing trailing
-// component is treated as 0, so "0.13" counts as newer than "0.12.9".
-function isNewerVersion(remote: string, local: string): boolean {
-  const remoteParts = parseVersionComponents(remote);
-  const localParts = parseVersionComponents(local);
-  const length = Math.max(remoteParts.length, localParts.length);
-  for (let index = 0; index < length; index += 1) {
-    const remoteValue = remoteParts[index] ?? 0;
-    const localValue = localParts[index] ?? 0;
-    if (remoteValue !== localValue) return remoteValue > localValue;
-  }
-  return false;
-}
 
 const cloneAnnotations = (items: LocalAnnotation[]) => items.map((item) => ({ ...item }));
 const clamp = (value: number, minimum: number, maximum: number) => Math.min(maximum, Math.max(minimum, value));
@@ -228,7 +208,10 @@ export default function Home() {
   const [onboardingChoiceOpen, setOnboardingChoiceOpen] = useState(false);
   const [videoWalkthroughOpen, setVideoWalkthroughOpen] = useState(false);
   const [languagePromptOpen, setLanguagePromptOpen] = useState(false);
-  const [availableUpdate, setAvailableUpdate] = useState<{ version: string; url: string } | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<{ version: string; url: string; beta: boolean } | null>(null);
+  const [betaUpdates, setBetaUpdates] = useState(false);
+  const [inLauncher, setInLauncher] = useState(false);
+  const [channelNote, setChannelNote] = useState<{ kind: 'off' } | { kind: 'back'; version: string } | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState('');
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [workerOnline, setWorkerOnline] = useState(false);
@@ -368,27 +351,56 @@ export default function Home() {
     setFieldNudgeDismissed(window.localStorage.getItem('reco-field-nudge-dismissed-v1') === 'yes');
   }, []);
 
-  // Best-effort, once-per-load check against GitHub's public releases API.
+  // Best-effort check against GitHub's public releases API, once per load and when the beta switch changes.
   // Failures (offline, rate-limited, unexpected response) are silently
   // ignored - this must never interrupt the user. Only the releases endpoint
   // is contacted; no project data leaves the computer.
-  useEffect(() => {
-    // The Mac app (launcher) checks for and installs updates itself.
-    if (new URLSearchParams(window.location.search).has('launcher')) return;
-    let active = true;
-    (async () => {
-      try {
-        const response = await fetch(LATEST_RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
-        if (!response.ok) return;
-        const release = await response.json() as { tag_name?: string; html_url?: string };
-        const tag = release.tag_name;
-        if (!active || !tag) return;
-        const version = tag.replace(/^v\.?/i, '');
-        if (isNewerVersion(version, CURRENT_VERSION)) setAvailableUpdate({ version, url: release.html_url || LATEST_RELEASE_PAGE });
-      } catch { /* offline or blocked - stay silent */ }
-    })();
-    return () => { active = false; };
+  const checkForUpdate = useCallback(async (beta: boolean) => {
+    try {
+      const response = await fetch(beta ? ALL_RELEASES_API : LATEST_RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
+      if (!response.ok) return;
+      const answer = await response.json() as GithubRelease | GithubRelease[];
+      const release = pickRelease(Array.isArray(answer) ? answer : [answer], beta);
+      if (!release?.tag_name) { setAvailableUpdate(null); return; }
+      const version = versionOf(release.tag_name);
+      setAvailableUpdate(isNewerVersion(version, CURRENT_VERSION) ? { version, url: release.html_url || LATEST_RELEASE_PAGE, beta: !!release.prerelease } : null);
+    } catch { /* offline or blocked - stay silent */ }
   }, []);
+
+  useEffect(() => {
+    // The Mac app (launcher) checks for and installs updates itself, and has its own beta switch in its menu.
+    if (new URLSearchParams(window.location.search).has('launcher')) { setInLauncher(true); return; }
+    let beta = false;
+    try {
+      beta = window.localStorage.getItem(BETA_UPDATES_KEY) === 'yes';
+      if (RELEASE_CHANNEL === 'beta') window.localStorage.setItem(LAST_BETA_KEY, CURRENT_VERSION);
+      else if (betaIsOver(CURRENT_VERSION, RELEASE_CHANNEL, window.localStorage.getItem(LAST_BETA_KEY))) {
+        // A regular version newer than the beta this browser ran: back to stable, switch off.
+        window.localStorage.removeItem(LAST_BETA_KEY);
+        if (beta) setChannelNote({ kind: 'back', version: CURRENT_VERSION });
+        window.localStorage.removeItem(BETA_UPDATES_KEY);
+        beta = false;
+      }
+    } catch { /* storage unavailable: stable */ }
+    setBetaUpdates(beta);
+    void checkForUpdate(beta);
+  }, [checkForUpdate]);
+
+  function toggleBetaUpdates() {
+    const c = channelText[language];
+    if (betaUpdates) {
+      setBetaUpdates(false);
+      window.localStorage.removeItem(BETA_UPDATES_KEY);
+      setChannelNote({ kind: 'off' });
+      void checkForUpdate(false);
+      return;
+    }
+    if (!window.confirm(c.confirm)) return;
+    setBetaUpdates(true);
+    window.localStorage.setItem(BETA_UPDATES_KEY, 'yes');
+    setChannelNote(null);
+    void checkForUpdate(true);
+  }
 
   function dismissUpdate(version: string) {
     setDismissedUpdateVersion(version);
@@ -822,11 +834,12 @@ export default function Home() {
 
   return <main className="preview-page"><HintLayer enabled={hintsEnabled} />
     <header className="preview-header">
-      <div className="brand-block"><div className="brand-mark" aria-hidden="true">R</div><div><h1>Reco Trainer <button data-hint={h.whatsNew} type="button" className="version-button" onClick={() => setWhatsNewOpen(true)}>{CURRENT_VERSION}</button></h1><p>{t.preview}</p></div></div>
-      <div className="switches"><div className="segmented" role="group" aria-label={t.platformLabel}>{(['mac', 'windows', 'linux'] as Platform[]).map((item) => <button data-hint={h.platform} type="button" key={item} className={platform === item ? 'active' : ''} onClick={() => setPlatform(item)}>{item === 'mac' ? 'macOS' : item === 'windows' ? 'Windows' : 'Linux'}</button>)}</div><button type="button" data-hint={hintsEnabled ? h.toggleOn : h.toggleOff} className={hintsEnabled ? 'hints-toggle active' : 'hints-toggle'} aria-pressed={hintsEnabled} onClick={toggleHints}>💬 {h.toggle}</button><div className="segmented language-switch" role="group" aria-label={t.languageLabel}>{(['de', 'en', 'es', 'fr'] as Language[]).map((item) => <button data-hint={h.language} type="button" key={item} className={language === item ? 'active' : ''} onClick={() => chooseLanguage(item)}>{item.toUpperCase()}</button>)}</div></div>
+      <div className="brand-block"><div className="brand-mark" aria-hidden="true">R</div><div><h1>Reco Trainer <button data-hint={h.whatsNew} type="button" className="version-button" onClick={() => setWhatsNewOpen(true)}>{CURRENT_VERSION}</button>{RELEASE_CHANNEL === 'beta' && <span className="beta-badge" data-hint={channelText[language].badge}>{channelText[language].beta}</span>}</h1><p>{t.preview}</p></div></div>
+      <div className="switches"><div className="segmented" role="group" aria-label={t.platformLabel}>{(['mac', 'windows', 'linux'] as Platform[]).map((item) => <button data-hint={h.platform} type="button" key={item} className={platform === item ? 'active' : ''} onClick={() => setPlatform(item)}>{item === 'mac' ? 'macOS' : item === 'windows' ? 'Windows' : 'Linux'}</button>)}</div><button type="button" data-hint={hintsEnabled ? h.toggleOn : h.toggleOff} className={hintsEnabled ? 'hints-toggle active' : 'hints-toggle'} aria-pressed={hintsEnabled} onClick={toggleHints}>💬 {h.toggle}</button>{!inLauncher && <button type="button" data-hint={betaUpdates ? channelText[language].on : channelText[language].off} className={betaUpdates ? 'hints-toggle active' : 'hints-toggle'} aria-pressed={betaUpdates} onClick={toggleBetaUpdates}>🧪 {channelText[language].beta}</button>}<div className="segmented language-switch" role="group" aria-label={t.languageLabel}>{(['de', 'en', 'es', 'fr'] as Language[]).map((item) => <button data-hint={h.language} type="button" key={item} className={language === item ? 'active' : ''} onClick={() => chooseLanguage(item)}>{item.toUpperCase()}</button>)}</div></div>
       <div className="header-actions"><button data-hint={workspaceView === 'benchmark' ? h.viewBack : h.viewBenchmark} type="button" className={workspaceView === 'benchmark' ? 'walkthrough-launch active-view' : 'walkthrough-launch'} onClick={() => setWorkspaceView((view) => view === 'benchmark' ? 'training' : 'benchmark')}>{workspaceView === 'benchmark' ? `← ${trainingLabel}` : `◇ ${benchmarkLabel}`}</button><button data-hint={workspaceView === 'simulation' ? h.viewBack : h.viewSimulation} type="button" className={workspaceView === 'simulation' ? 'walkthrough-launch active-view' : 'walkthrough-launch'} onClick={() => setWorkspaceView((view) => view === 'simulation' ? 'training' : 'simulation')}>{workspaceView === 'simulation' ? `← ${trainingLabel}` : `◎ ${simulationLabel}`}</button><button data-hint={workspaceView === 'augment' ? h.viewBack : h.viewAugment} type="button" className={workspaceView === 'augment' ? 'walkthrough-launch active-view' : 'walkthrough-launch'} onClick={() => setWorkspaceView((view) => view === 'augment' ? 'training' : 'augment')}>{workspaceView === 'augment' ? `← ${trainingLabel}` : '✦ Augmentation Studio'}</button><button data-hint={h.help} type="button" className="walkthrough-launch" onClick={() => setOnboardingChoiceOpen(true)}>? {t.help}</button><div className="local-note"><span>●</span>{t.note}</div></div>
     </header>
-    {availableUpdate && availableUpdate.version !== dismissedUpdateVersion && <div className="update-banner"><span>⬇ {t.updateAvailable(availableUpdate.version)}</span><a href={availableUpdate.url} target="_blank" rel="noreferrer" className="update-banner-download">{t.updateDownload}</a><button data-hint={h.dismiss} type="button" className="update-banner-dismiss" onClick={() => dismissUpdate(availableUpdate.version)}>{t.updateDismiss}</button></div>}
+    {channelNote && <div className="update-banner"><span>🧪 {channelNote.kind === 'off' ? channelText[language].offNote : channelText[language].backToStable(channelNote.version)}</span><button data-hint={h.dismiss} type="button" className="update-banner-dismiss" onClick={() => setChannelNote(null)}>{t.close}</button></div>}
+    {availableUpdate && availableUpdate.version !== dismissedUpdateVersion && <div className="update-banner"><span>⬇ {availableUpdate.beta ? channelText[language].available(availableUpdate.version) : t.updateAvailable(availableUpdate.version)}</span><a href={availableUpdate.url} target="_blank" rel="noreferrer" className="update-banner-download">{t.updateDownload}</a><button data-hint={h.dismiss} type="button" className="update-banner-dismiss" onClick={() => dismissUpdate(availableUpdate.version)}>{t.updateDismiss}</button></div>}
     {framesReady && fieldFrame && !fieldFor(fieldFrame.videoName) && !fieldNudgeDismissed && <div className="field-nudge"><span>🏟 {x.fieldNudge}</span><button data-hint={h.field} type="button" className="field-nudge-action" onClick={() => setFieldEditorOpen(true)}>{x.fieldSet}</button><button data-hint={h.dismiss} type="button" className="update-banner-dismiss" onClick={dismissFieldNudge}>{x.notNow}</button></div>}
     <section className="preview-stage" aria-label={`${platform} Vorschau`}><div className={`app-window platform-${platform}`}><div className="app-body">
       <aside className="app-sidebar">

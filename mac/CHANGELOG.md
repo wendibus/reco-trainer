@@ -1,5 +1,15 @@
 # Änderungen
 
+## 0.38.6
+
+Beta-Kanal. Anlass: Neue Funktionen sollen früh zu Testern kommen, ohne dass alle anderen unfertige Versionen bekommen.
+
+- Neu: Eine Beta ist ein GitHub-Release, das als Pre-Release markiert ist, mit normaler Versionsnummer. `releases/latest` liefert nie ein Pre-Release, deshalb sieht sie ohne Beta-Schalter niemand.
+- Neu, Mac-App (Starter 0.38.6): Menü „Reco Trainer → Beta-Versionen erhalten“ mit Häkchen und Hinweis „work in progress“ beim Einschalten. Ist der Schalter an, fragt der Starter die ganze Release-Liste ab und nimmt die höchste Nummer, Beta oder regulär. Die zuletzt installierte Beta wird gemerkt (`lastBetaVersion`); läuft eine höhere Version, geht der Schalter aus und die App sagt es. Ein Ausschalten stuft nicht herunter.
+- Neu, Browser (Windows, Linux, Docker): Knopf „🧪 Beta“ oben rechts mit derselben Regel für das Update-Banner. Eine Beta zeigt neben der Nummer „Beta“ (`RELEASE_CHANNEL` in `app/updateChannel.ts` beim Bau einer Beta auf `'beta'` setzen).
+- Bestehende Mac-Installationen bekommen die Payload 0.38.6 wie gewohnt; den Beta-Schalter im Menü gibt es erst mit der neuen App.
+- Geprüft: Typecheck, alle Python-Tests, Launcher-Tests (21, davon 4 neu), `tests/update-channel.mjs`. Nicht geprüft: echte Pre-Releases auf GitHub, die Oberfläche unter Windows.
+
 ## 0.38.5
 
 Spielfeld automatisch finden, als schlanke Variante der Kalibrierung. Anlass: Die Linienkalibrierung von Reco Minimap scheitert in Mehrzweckhallen; hier genügt der Rand des Feldes.
