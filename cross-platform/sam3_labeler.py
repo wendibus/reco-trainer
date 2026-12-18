@@ -706,6 +706,8 @@ def label(args: argparse.Namespace) -> int:
             atomic_json(project_path, document)
         per_image = (time.time() - started) / index
         print(f"RECO_PROGRESS {index} {total}", flush=True)
+        if index % 10 and index != total:
+            continue  # the progress bar shows every image; the log gets every tenth and the last
         print(localized(
             language,
             f"SAM 3: {index}/{total} Bilder, {boxes} Boxen ({per_image:.1f} s/Bild)",
@@ -713,7 +715,7 @@ def label(args: argparse.Namespace) -> int:
             f"SAM 3: {index}/{total} imágenes, {boxes} cajas ({per_image:.1f} s/imagen)",
             f"SAM 3 : {index}/{total} images, {boxes} boîtes ({per_image:.1f} s/image)",
         ), flush=True)
-    print(json.dumps({"images": total, "boxes": boxes}), flush=True)
+    print(json.dumps({"images": total, "boxes": boxes, "secondsPerImage": round((time.time() - started) / max(total, 1), 2)}), flush=True)
     return 0
 
 

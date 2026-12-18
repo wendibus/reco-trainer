@@ -552,6 +552,27 @@ def ml_labeling_plan(chosen: list[tuple], count: int, tests: int) -> list[dict]:
     return [entry for entry in plan if entry["count"] > 0]
 
 
+def labeling_summary_text(summary: dict, language: str) -> str:
+    """One line per method at the end of a labeling run: what was used and how long it took."""
+    german = language == "de"
+    lines = []
+    if summary.get("sam3"):
+        item = summary["sam3"]
+        lines.append(f"SAM 3 ({item['model']}): {item.get('secondsPerImage')} s/" + ("Bild" if german else "image") + f", {item['minutes']} min")
+    if summary.get("model"):
+        item = summary["model"]
+        for detector in item.get("detectors") or [{}]:
+            lines.append(("Modell " if german else "Model ") + f"{item.get('name')} ({', '.join(detector.get('classes') or [])}): {detector.get('provider', '?')}, "
+                         + ("Kacheln " if german else "tiles ") + f"{detector.get('tile', '?')} px, {detector.get('secondsPerImage', '?')} s/" + ("Bild" if german else "image"))
+    if summary.get("vlm"):
+        item = summary["vlm"]
+        lines.append(f"Qwen ({item['model']}): {item.get('checked')} " + ("geprüft" if german else "checked") + f", {item.get('removed')} "
+                     + ("entfernt" if german else "removed") + f", {item['minutes']} min")
+    thresholds = ", ".join(f"{name} {value:.2f}" for name, value in (summary.get("thresholds") or {}).items())
+    lines.append(("Schwellen: " if german else "Thresholds: ") + thresholds)
+    return "\n".join(lines)
+
+
 def ml_labeling_job(payload: dict, stages_before: int = 0) -> None:
     """The labeling run: SAM 3 and/or the own model, then Qwen. stages_before: steps the job already
     did (extending the dataset extracts its images first)."""
@@ -720,14 +741,18 @@ def ml_labeling_job(payload: dict, stages_before: int = 0) -> None:
         atomic_json(root / "project.json", project)
         STATE.update(project=project)
 
+        summary: dict = {"methods": methods, "categories": categories, "thresholds": thresholds, "startedAt": utc_now()}
         if "sam3" in methods:
             next_stage("SAM 3 markiert", "SAM 3 labels", "SAM 3 etiqueta", "SAM 3 annote")
-            run_logged([
+            stage_started = time.time()
+            sam_result = run_logged([
                 str(python), str(SAM3_LABELER), "label", "--project", str(root), "--run", run,
                 "--categories", ",".join(categories), "--prompts", json.dumps(prompts, ensure_ascii=False),
                 "--threshold", f"{threshold:.2f}", "--thresholds", json.dumps(thresholds), "--quality", quality,
                 *(["--tile-all"] if tile_all else []), "--language", STATE.language,
-            ])
+            ]) or {}
+            summary["sam3"] = {"model": sam3_labeler.model_id(quality=quality), "quality": quality, "tileAll": tile_all,
+                               "secondsPerImage": sam_result.get("secondsPerImage"), "minutes": round((time.time() - stage_started) / 60, 1)}
             raise_if_cancelled()
         if "model" in methods:
             next_stage("Eigenes Modell markiert", "Your model labels", "Tu modelo etiqueta", "Votre modèle annote")
@@ -736,19 +761,30 @@ def ml_labeling_job(payload: dict, stages_before: int = 0) -> None:
             # The active model counts, not the size chosen for the next training.
             size = next((name for name in (active.get("modelSize"), payload.get("model")) if name in {"nano", "small", "medium", "large"}), "nano")
             teacher = payload.get("teacher") if payload.get("teacher") in {"nano", "small", "medium", "large"} else "auto"
-            run_logged([
+            stage_started = time.time()
+            detect_result = run_logged([
                 str(ml_python), str(find_ml_worker()), "ml-label-detect", "--project", str(root), "--run", run,
                 "--model", size, "--categories", ",".join(categories), "--tier", tier_argument(payload), "--teacher", teacher, "--thresholds", json.dumps(thresholds),
                 *([] if vlm_check else ["--final"]), "--language", STATE.language,
-            ])
+            ]) or {}
+            summary["model"] = {"package": active.get("packageID"), "name": active.get("displayName") or active.get("packageID"), "size": size,
+                                "detectors": detect_result.get("detectors") or [], "minutes": round((time.time() - stage_started) / 60, 1)}
             raise_if_cancelled()
         tests = sum(1 for frame in new_frames if frame.get("heldOut"))
         verified = None
         if vlm_check:
             next_stage("Qwen entscheidet", "Qwen decides", "Qwen decide", "Qwen décide")
+            stage_started = time.time()
             verified = run_logged([str(ml_python), str(find_ml_worker()), "ml-label-verify", "--project", str(root), "--run", run, "--vlm-model", vlm_model, "--categories", ",".join(categories), *(["--offload-experts"] if vlm_needs_offload(vlm_model) else []), "--language", STATE.language]) or {}
+            summary["vlm"] = {"model": vlm_model, "checked": verified.get("checked"), "removed": verified.get("removed"), "relabelled": verified.get("relabelled"),
+                              "minutes": round((time.time() - stage_started) / 60, 1)}
         project = load_project(root)
         boxes = sum(1 for frame in project.get("frames", []) if (frame.get("mlLabeling") or {}).get("run") == run for box in frame.get("annotations", []) if box.get("labelRun") == run)
+        # What this run used, so results can be compared and repeated later (kept in project.json).
+        summary.update(images=images, boxes=boxes, finishedAt=utc_now())
+        project.setdefault("labelingRuns", {})[run] = summary
+        atomic_json(root / "project.json", project)
+        STATE.append_log(labeling_summary_text(summary, STATE.language))
         STATE.update(project=project, operation="ready", busy=False, progress=1.0, detail=None, message=localized(
             f"Labeling fertig: {images} Bilder mit {boxes} Boxen stehen zur Prüfung bereit"
             + (f", davon {tests} unabhängige Testbilder." if tests else ".")

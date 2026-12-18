@@ -2446,6 +2446,20 @@ def detector_tile(model: Any) -> int:
     return max(sam3_labeler.DETECTOR_TILE, size)
 
 
+def detector_provider(model: Any) -> str:
+    """Where a labeling detector runs, for the summary at the end of a run: the ONNX Runtime provider
+    of an imported model, otherwise PyTorch and its device."""
+    session = getattr(model, "session", None)
+    if session is not None:
+        try:
+            return str(session.get_providers()[0])
+        except Exception:
+            pass
+    inner = getattr(model, "model", None)
+    device = getattr(inner, "device", None) or getattr(model, "device", None)
+    return f"PyTorch ({device})" if device is not None else "PyTorch"
+
+
 def detect_in_tiles(model: Any, image: Any, names_to_category: dict[str, str], thresholds: dict[str, float], folder: Path, whole: Path | None = None) -> list[tuple[tuple[float, float, float, float], float, str]]:
     """Detections of the classes in `thresholds` as [(corners, score, class)]. The detector shrinks every image
     to a few hundred pixels: on a wide one a ball is gone then, so it also looks at tiles. whole: a file that
@@ -2521,14 +2535,26 @@ def ml_label_detect(args: argparse.Namespace) -> None:
 
     found: dict[str, list[tuple[tuple[float, float, float, float], float, str]]] = {frame["id"]: [] for frame in frames}
     steps = len(detectors) * len(frames)
+    summary: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="reco-detect-") as temporary:
         for number, (load, wanted, _general) in enumerate(detectors):
             model = load()
             names_to_category = detection_category_map(wanted)
+            started = time.time()
             for index, frame in enumerate(frames, start=1):
                 region = sam3_labeler.Region(project_root, frame)
                 found[frame["id"]] += detect_in_tiles(model, region.image, names_to_category, {name: thresholds[name] for name in wanted}, Path(temporary), region.path if region.whole else None)
                 print(f"RECO_PROGRESS {number * len(frames) + index} {steps}", flush=True)
+            if frames:
+                # One line per detector with what matters to compare runs: classes, tile size, provider, time.
+                facts = {"classes": wanted, "tile": detector_tile(model), "provider": detector_provider(model),
+                         "secondsPerImage": round((time.time() - started) / len(frames), 2)}
+                summary.append(facts)
+                emit(localized(
+                    args.language,
+                    f"Modell ({', '.join(wanted)}): {facts['provider']}, Kacheln {facts['tile']} px, {facts['secondsPerImage']:.2f} s/Bild.",
+                    f"Model ({', '.join(wanted)}): {facts['provider']}, tiles {facts['tile']} px, {facts['secondsPerImage']:.2f} s/image.",
+                ))
             del model
 
     boxes = disputed = 0
@@ -2568,7 +2594,7 @@ def ml_label_detect(args: argparse.Namespace) -> None:
         f"{len(frames)} Bilder, {boxes} Boxen, davon {disputed} strittig.",
         f"{len(frames)} images, {boxes} boxes, {disputed} of them disputed.",
     ))
-    print(json.dumps({"images": len(frames), "boxes": boxes, "disputed": disputed}), flush=True)
+    print(json.dumps({"images": len(frames), "boxes": boxes, "disputed": disputed, "detectors": summary}), flush=True)
 
 
 def ml_label_verify(args: argparse.Namespace) -> None:

@@ -456,7 +456,7 @@ class ExpandDatasetTests(unittest.TestCase):
 
 
 class JobTests(unittest.TestCase):
-    def run_job(self, payload, licensed=False):
+    def run_job(self, payload, licensed=False, results=None):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / ".reco-training"
             (root / "frames").mkdir(parents=True)
@@ -471,12 +471,14 @@ class JobTests(unittest.TestCase):
             def run(command, extra_env=None):
                 commands.append(command[2] + (" final" if "--final" in command else ""))
                 stages.append(local_worker.STATE.stage)
-                return {}
+                return (results or {}).get(command[2], {})
             local_worker.STATE.update(project_root=root, project=project, busy=False, error=None)
             try:
                 with mock.patch.object(ml_labeling, "run_logged", side_effect=run), mock.patch.object(ml_labeling, "ensure_sam3", return_value=python) as sam3, \
                         mock.patch.object(ml_labeling, "venv_python_path", return_value=python), mock.patch.object(ml_labeling, "sam3_license_accepted", return_value=licensed):
                     ml_labeling.ml_labeling_job({"source": "project", "categories": ["ball"], **payload})
+                self.saved = json.loads((root / "project.json").read_text(encoding="utf-8"))
+                self.log = list(local_worker.STATE.log or [])
                 return commands, stages, local_worker.STATE.error, sam3.called
             finally:
                 local_worker.STATE.update(**before)
@@ -493,6 +495,21 @@ class JobTests(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(commands, ["label", "ml-label-detect", "ml-label-verify"])
         self.assertEqual([(stage["index"], stage["count"]) for stage in stages], [(2, 4), (3, 4), (4, 4)])
+
+    def test_the_run_keeps_what_it_used(self):
+        results = {"label": {"images": 1, "boxes": 2, "secondsPerImage": 3.2},
+                   "ml-label-detect": {"detectors": [{"classes": ["ball"], "tile": 1920, "provider": "CUDAExecutionProvider", "secondsPerImage": 0.41}]},
+                   "ml-label-verify": {"checked": 5, "removed": 2, "relabelled": 0}}
+        _commands, _stages, error, _ = self.run_job({"methods": ["sam3", "model"], "vlmCheck": True}, licensed=True, results=results)
+        self.assertIsNone(error)
+        (run, summary), = self.saved["labelingRuns"].items()
+        self.assertEqual(summary["sam3"]["secondsPerImage"], 3.2)
+        self.assertEqual(summary["model"]["detectors"][0]["provider"], "CUDAExecutionProvider")
+        self.assertEqual((summary["vlm"]["checked"], summary["vlm"]["removed"]), (5, 2))
+        self.assertIn("ball", summary["thresholds"])
+        text = "\n".join(self.log)
+        self.assertIn("CUDAExecutionProvider", text)
+        self.assertIn("1920 px", text)
 
     def test_sam_still_needs_its_license(self):
         commands, _stages, error, _ = self.run_job({"methods": ["sam3", "model"]})
