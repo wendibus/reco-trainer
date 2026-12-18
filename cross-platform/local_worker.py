@@ -9,6 +9,7 @@ macOS folder dialog (or RECO_TEST_FOLDER during automated tests).
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import math
@@ -513,6 +514,94 @@ def freeze_ground_truth() -> dict:
     return benchmark_snapshot(root)
 
 
+WINDOWS_FOLDER_PICKER_SCRIPT = r"""# Modern Windows folder picker (IFileOpenDialog, FOS_PICKFOLDERS): address bar, search, quick access, file list.
+# Title comes from $env:RECO_DIALOG_TITLE. Prints the chosen folder, prints nothing when cancelled.
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RecoFolderPicker {
+  [ComImport, Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")] class FileOpenDialogRcw {}
+  [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IShellItem {
+    void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+    void GetParent(out IShellItem parent);
+    void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void GetAttributes(uint mask, out uint attrs);
+    void Compare(IShellItem other, uint hint, out int order);
+  }
+  [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IFileDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(uint count, IntPtr types);
+    void SetFileTypeIndex(uint index);
+    void GetFileTypeIndex(out uint index);
+    void Advise(IntPtr events, out uint cookie);
+    void Unadvise(uint cookie);
+    void SetOptions(uint options);
+    void GetOptions(out uint options);
+    void SetDefaultFolder(IShellItem item);
+    void SetFolder(IShellItem item);
+    void GetFolder(out IShellItem item);
+    void GetCurrentSelection(out IShellItem item);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
+    void GetResult(out IShellItem item);
+    void AddPlace(IShellItem item, int placement);
+    void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string ext);
+    void Close(int hr);
+    void SetClientGuid(ref Guid guid);
+    void ClearClientData();
+    void SetFilter(IntPtr filter);
+  }
+  public static string Pick(IntPtr owner, string title) {
+    IFileDialog dialog = (IFileDialog)new FileOpenDialogRcw();
+    uint options; dialog.GetOptions(out options);
+    dialog.SetOptions(options | 0x20 | 0x40);   // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+    if (!string.IsNullOrEmpty(title)) dialog.SetTitle(title);
+    if (dialog.Show(owner) != 0) return null;    // cancelled
+    IShellItem item; dialog.GetResult(out item);
+    string path; item.GetDisplayName(0x80058000, out path);   // SIGDN_FILESYSPATH
+    return path;
+  }
+}
+'@
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RecoFront {
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  public static void Raise(IntPtr hwnd) {
+    keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);   // a tap on Alt lets this process take the foreground
+    SetForegroundWindow(hwnd);
+  }
+}
+'@
+# A tap on Alt first: without it Windows often leaves the new dialog behind the browser.
+[RecoFront]::Raise([IntPtr]::Zero)
+# While the dialog is open, check a few times that it really is in front and raise it if not.
+$title = $env:RECO_DIALOG_TITLE
+$ticks = 0
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 200
+$timer.Add_Tick({
+  $script:ticks++
+  $h = [RecoFront]::FindWindow($null, $title)
+  if ($h -ne [IntPtr]::Zero -and [RecoFront]::GetForegroundWindow() -ne $h) { [RecoFront]::Raise($h) }
+  if ($script:ticks -ge 15) { $timer.Stop() }
+})
+$timer.Start()
+$path = [RecoFolderPicker]::Pick([IntPtr]::Zero, $title)
+$timer.Stop()
+if ($path) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $path }"""
+
+
 def choose_video_folder(*, expansion: bool = False, labels: bool = False, ml_labeling: bool = False, project_place: bool = False) -> Path:
     """Native folder picker. labels=True picks a folder of images with YOLO-txt
     or COCO labels for "Import labels" instead of a video folder."""
@@ -558,13 +647,14 @@ def choose_video_folder(*, expansion: bool = False, labels: bool = False, ml_lab
         powershell = shutil.which("powershell") or shutil.which("pwsh")
         if not powershell:
             raise RuntimeError(localized("PowerShell wurde für die native Ordnerauswahl nicht gefunden.", "PowerShell was not found for the native folder picker.", "No se encontró PowerShell para el selector de carpetas nativo.", "PowerShell est introuvable pour le sélecteur de dossier natif."))
-        script = (
-            "Add-Type -AssemblyName System.Windows.Forms; "
-            "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; "
-            f"$dialog.Description = '{dialog_title}'; "
-            "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $dialog.SelectedPath }"
+        # Modern folder dialog (address bar, search, quick access). It is started with a tap on Alt and a timer
+        # that raises it, so it does not open behind the browser. The title goes in through the environment.
+        encoded = base64.b64encode(WINDOWS_FOLDER_PICKER_SCRIPT.encode("utf-16-le")).decode("ascii")
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-EncodedCommand", encoded],  # no execution policy needed: it only covers script files
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            env={**os.environ, "RECO_DIALOG_TITLE": dialog_title},
         )
-        result = subprocess.run([powershell, "-NoProfile", "-Command", script], capture_output=True, text=True, check=False)
         if result.returncode != 0 or not result.stdout.strip():
             raise RuntimeError(localized("Ordnerauswahl wurde abgebrochen.", "Folder selection was cancelled.", "Se canceló la selección de carpeta.", "La sélection du dossier a été annulée."))
         selected = Path(result.stdout.strip()).resolve()
