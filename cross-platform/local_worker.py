@@ -2976,7 +2976,7 @@ class Handler(BaseHTTPRequestHandler):
         # A browser closing a keep-alive connection is normal, not an error worth a traceback.
         try:
             super().handle()
-        except (ConnectionResetError, BrokenPipeError):
+        except ConnectionError:  # reset, aborted (WinError 10053 on Windows) or broken pipe
             pass
 
     server_version = "RecoLocalWorker/0.1"
@@ -3281,7 +3281,7 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 try:
                     self.wfile.write(chunk)
-                except (BrokenPipeError, ConnectionResetError):
+                except ConnectionError:
                     return
                 remaining -= len(chunk)
 
