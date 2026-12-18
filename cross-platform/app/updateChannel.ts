@@ -5,7 +5,7 @@
 // The Mac app has its own switch in its menu (it installs updates itself); this one is for the browser.
 
 /** Set to 'beta' when building a beta, so the version in the header says so. */
-export const RELEASE_CHANNEL: 'stable' | 'beta' = 'stable';
+export const RELEASE_CHANNEL: 'stable' | 'beta' = 'beta';
 
 export const BETA_UPDATES_KEY = 'reco-beta-updates-v1';
 /** The last beta version this browser ran: a higher stable version than this one ends the beta. */

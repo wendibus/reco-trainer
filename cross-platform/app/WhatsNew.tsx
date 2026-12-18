@@ -8,6 +8,31 @@ type Item = { title: string; text: string };
  *  number in the header opens it again. Add the next version's entry at the top. */
 export const WHATS_NEW: { version: string; items: Record<Language, Item[]> }[] = [
   {
+    version: '0.39.3',
+    items: {
+      de: [
+        { title: 'Beta-Versionen erhalten', text: 'Diese Version ist eine Beta. Mit „🧪 Beta“ (alte Oberfläche oben rechts, neue unter „Einstellungen“) bekommst du auch künftige Betas angeboten. Erscheint eine reguläre Version mit höherer Nummer, bekommst du sie und der Schalter geht aus.' },
+        { title: 'Zusammenfassung nach dem Labeln', text: 'Am Ende stehen im Protokoll und im Projekt: welches Modell, welche Schwellen, welche Kachelgröße, wo es lief (z. B. CUDA oder CPU) und wie lange es pro Bild brauchte. Das Protokoll zeigt weniger Fortschrittszeilen.' },
+        { title: 'Ordnerwahl unter Windows', text: 'Der Ordnerdialog ist jetzt das übliche Windows-Fenster mit Adresszeile und Suche und öffnet sich vor dem Browser. Schließt der Browser eine Verbindung, erscheint keine Fehlermeldung mehr im Worker-Fenster.' },
+      ],
+      en: [
+        { title: 'Receive beta versions', text: 'This version is a beta. With “🧪 Beta” (old interface at the top right, new interface under “Settings”) you are also offered future betas. When a regular version with a higher number comes out, you get it and the switch turns off.' },
+        { title: 'Summary after labeling', text: 'At the end, the log and the project show which model, which thresholds and which tile size were used, where it ran (for example CUDA or CPU) and how long it took per image. The log shows fewer progress lines.' },
+        { title: 'Choosing a folder on Windows', text: 'The folder dialog is now the usual Windows window with an address bar and search, and it opens in front of the browser. When the browser closes a connection, the worker window no longer shows an error.' },
+      ],
+      es: [
+        { title: 'Recibir versiones beta', text: 'Esta versión es una beta. Con «🧪 Beta» (interfaz anterior arriba a la derecha, nueva en «Ajustes») también se te ofrecen las próximas betas. Cuando sale una versión normal con un número mayor, la recibes y el interruptor se apaga.' },
+        { title: 'Resumen tras el etiquetado', text: 'Al final, el registro y el proyecto indican qué modelo, qué umbrales y qué tamaño de mosaico se usaron, dónde se ejecutó (por ejemplo CUDA o CPU) y cuánto tardó por imagen. El registro muestra menos líneas de progreso.' },
+        { title: 'Elegir carpeta en Windows', text: 'El diálogo de carpetas es ahora la ventana habitual de Windows con barra de direcciones y búsqueda, y se abre delante del navegador. Cuando el navegador cierra una conexión, la ventana del worker ya no muestra un error.' },
+      ],
+      fr: [
+        { title: 'Recevoir les versions bêta', text: 'Cette version est une bêta. Avec « 🧪 Bêta » (ancienne interface en haut à droite, nouvelle dans « Réglages ») tu reçois aussi les prochaines bêtas. Quand une version normale avec un numéro plus élevé paraît, tu la reçois et l’interrupteur s’éteint.' },
+        { title: 'Résumé après l’annotation', text: 'À la fin, le journal et le projet indiquent le modèle, les seuils, la taille des tuiles, où il a tourné (par exemple CUDA ou CPU) et le temps par image. Le journal affiche moins de lignes de progression.' },
+        { title: 'Choisir un dossier sous Windows', text: 'La fenêtre de choix de dossier est maintenant la fenêtre Windows habituelle avec barre d’adresse et recherche, et elle s’ouvre devant le navigateur. Quand le navigateur ferme une connexion, la fenêtre du worker n’affiche plus d’erreur.' },
+      ],
+    },
+  },
+  {
     version: '0.39.2',
     items: {
       de: [{ title: 'Neue Köpfe in der richtigen Größe', text: 'Bei neuen Spielern bekommen nahe Personen wieder einen ganz neuen Kopf. Er wird nachgemessen und auf die Größe und Stelle des echten Kopfes gebracht. Bleibt einer zu groß, ist er beim Prüfen umrandet.' }],
