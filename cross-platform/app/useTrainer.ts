@@ -16,6 +16,7 @@ import { type MlLabelingInfo } from './MlLabelingDialog';
 import { clampZoom, screenPixels, wheelFactor, zoomAt, type Point, type Size, type View } from './viewport';
 import { whatsNewFor } from './WhatsNew';
 import { consistencyProposal, reviewListText, type ReviewAnnotation } from './ConsistencyReview';
+import { BETA_UPDATES_KEY, LAST_BETA_KEY, RELEASE_CHANNEL, betaIsOver, channelText, isNewerVersion, pickRelease, versionOf, type GithubRelease } from './updateChannel';
 
 export type Platform = 'mac' | 'windows' | 'linux';
 export type Language = 'de' | 'en' | 'es' | 'fr';
@@ -84,29 +85,8 @@ const CATEGORY_COLORS: Record<string, string> = {
 export const categoryColor = (category: string) => CATEGORY_COLORS[category] ?? '#5b6475';
 const LATEST_RELEASE_API = 'https://api.github.com/repos/wendibus/reco-trainer/releases/latest';
 const LATEST_RELEASE_PAGE = 'https://github.com/wendibus/reco-trainer/releases/latest';
+const ALL_RELEASES_API = 'https://api.github.com/repos/wendibus/reco-trainer/releases?per_page=30';
 const DISMISSED_UPDATE_KEY = 'reco-dismissed-update-version-v1';
-
-// Splits a version string like "v0.12.13" or "0.12.13" into [0, 12, 13]. A
-// non-numeric component falls back to 0 rather than throwing.
-function parseVersionComponents(raw: string): number[] {
-  const withoutPrefix = raw.replace(/^v\.?/i, '');
-  return withoutPrefix.split('.').map((part) => Number.parseInt(part, 10) || 0);
-}
-
-// True when `remote` denotes a strictly newer version than `local`, comparing
-// major/minor/patch (and beyond) component by component. A missing trailing
-// component is treated as 0, so "0.13" counts as newer than "0.12.9".
-function isNewerVersion(remote: string, local: string): boolean {
-  const remoteParts = parseVersionComponents(remote);
-  const localParts = parseVersionComponents(local);
-  const length = Math.max(remoteParts.length, localParts.length);
-  for (let index = 0; index < length; index += 1) {
-    const remoteValue = remoteParts[index] ?? 0;
-    const localValue = localParts[index] ?? 0;
-    if (remoteValue !== localValue) return remoteValue > localValue;
-  }
-  return false;
-}
 
 const cloneAnnotations = (items: LocalAnnotation[]) => items.map((item) => ({ ...item }));
 export const clamp = (value: number, minimum: number, maximum: number) => Math.min(maximum, Math.max(minimum, value));
@@ -227,7 +207,10 @@ export function useTrainer() {
   const [onboardingChoiceOpen, setOnboardingChoiceOpen] = useState(false);
   const [videoWalkthroughOpen, setVideoWalkthroughOpen] = useState(false);
   const [languagePromptOpen, setLanguagePromptOpen] = useState(false);
-  const [availableUpdate, setAvailableUpdate] = useState<{ version: string; url: string } | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<{ version: string; url: string; beta: boolean } | null>(null);
+  const [betaUpdates, setBetaUpdates] = useState(false);
+  const [inLauncher, setInLauncher] = useState(false);
+  const [channelNote, setChannelNote] = useState<{ kind: 'off' } | { kind: 'back'; version: string } | null>(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState('');
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [workerOnline, setWorkerOnline] = useState(false);
@@ -367,27 +350,56 @@ export function useTrainer() {
     setFieldNudgeDismissed(window.localStorage.getItem('reco-field-nudge-dismissed-v1') === 'yes');
   }, []);
 
-  // Best-effort, once-per-load check against GitHub's public releases API.
+  // Best-effort check against GitHub's public releases API, once per load and when the beta switch changes.
   // Failures (offline, rate-limited, unexpected response) are silently
   // ignored - this must never interrupt the user. Only the releases endpoint
   // is contacted; no project data leaves the computer.
-  useEffect(() => {
-    // The Mac app (launcher) checks for and installs updates itself.
-    if (new URLSearchParams(window.location.search).has('launcher')) return;
-    let active = true;
-    (async () => {
-      try {
-        const response = await fetch(LATEST_RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
-        if (!response.ok) return;
-        const release = await response.json() as { tag_name?: string; html_url?: string };
-        const tag = release.tag_name;
-        if (!active || !tag) return;
-        const version = tag.replace(/^v\.?/i, '');
-        if (isNewerVersion(version, CURRENT_VERSION)) setAvailableUpdate({ version, url: release.html_url || LATEST_RELEASE_PAGE });
-      } catch { /* offline or blocked - stay silent */ }
-    })();
-    return () => { active = false; };
+  const checkForUpdate = useCallback(async (beta: boolean) => {
+    try {
+      const response = await fetch(beta ? ALL_RELEASES_API : LATEST_RELEASE_API, { headers: { Accept: 'application/vnd.github+json' } });
+      if (!response.ok) return;
+      const answer = await response.json() as GithubRelease | GithubRelease[];
+      const release = pickRelease(Array.isArray(answer) ? answer : [answer], beta);
+      if (!release?.tag_name) { setAvailableUpdate(null); return; }
+      const version = versionOf(release.tag_name);
+      setAvailableUpdate(isNewerVersion(version, CURRENT_VERSION) ? { version, url: release.html_url || LATEST_RELEASE_PAGE, beta: !!release.prerelease } : null);
+    } catch { /* offline or blocked - stay silent */ }
   }, []);
+
+  useEffect(() => {
+    // The Mac app (launcher) checks for and installs updates itself, and has its own beta switch in its menu.
+    if (new URLSearchParams(window.location.search).has('launcher')) { setInLauncher(true); return; }
+    let beta = false;
+    try {
+      beta = window.localStorage.getItem(BETA_UPDATES_KEY) === 'yes';
+      if (RELEASE_CHANNEL === 'beta') window.localStorage.setItem(LAST_BETA_KEY, CURRENT_VERSION);
+      else if (betaIsOver(CURRENT_VERSION, RELEASE_CHANNEL, window.localStorage.getItem(LAST_BETA_KEY))) {
+        // A regular version newer than the beta this browser ran: back to stable, switch off.
+        window.localStorage.removeItem(LAST_BETA_KEY);
+        if (beta) setChannelNote({ kind: 'back', version: CURRENT_VERSION });
+        window.localStorage.removeItem(BETA_UPDATES_KEY);
+        beta = false;
+      }
+    } catch { /* storage unavailable: stable */ }
+    setBetaUpdates(beta);
+    void checkForUpdate(beta);
+  }, [checkForUpdate]);
+
+  function toggleBetaUpdates() {
+    const c = channelText[language];
+    if (betaUpdates) {
+      setBetaUpdates(false);
+      window.localStorage.removeItem(BETA_UPDATES_KEY);
+      setChannelNote({ kind: 'off' });
+      void checkForUpdate(false);
+      return;
+    }
+    if (!window.confirm(c.confirm)) return;
+    setBetaUpdates(true);
+    window.localStorage.setItem(BETA_UPDATES_KEY, 'yes');
+    setChannelNote(null);
+    void checkForUpdate(true);
+  }
 
   function dismissUpdate(version: string) {
     setDismissedUpdateVersion(version);
@@ -892,7 +904,7 @@ export function useTrainer() {
     clampFrames,
     setEditorKeys, saveFrameBoxes,
     acceptAutomatic, activeModel, adoptAllCandidates, adoptCandidate, adoptableCandidates, advanced,
-    anonymizeFraction, api, applyView, at, autoOnFrame, availableUpdate, benchmarkLabel, candidates, categories,
+    anonymizeFraction, api, applyView, at, autoOnFrame, availableUpdate, betaUpdates, toggleBetaUpdates, inLauncher, channelNote, setChannelNote, benchmarkLabel, candidates, categories,
     category, categoryName, changeAdvanced, changeCategory, chooseFolder, chooseFrame, chooseLanguage,
     chooseMlLabelingVideos, chooseVideoRole, closeWhatsNew, confirmIndependentCandidate, consistencyOpen,
     createPackage, decideConsistency, deleteFlaggedFrame, dismissFieldNudge, dismissUpdate, dismissedUpdateVersion,

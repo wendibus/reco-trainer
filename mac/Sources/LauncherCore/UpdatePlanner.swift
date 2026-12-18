@@ -19,17 +19,33 @@ public struct Release: Decodable, Equatable, Sendable {
     public let tagName: String
     public let htmlURL: URL
     public let assets: [ReleaseAsset]
+    /// A beta: only offered to people who chose to receive betas. GitHub's releases/latest never returns one.
+    public let prerelease: Bool
+    public let draft: Bool
 
     enum CodingKeys: String, CodingKey {
         case tagName = "tag_name"
         case htmlURL = "html_url"
         case assets
+        case prerelease
+        case draft
     }
 
-    public init(tagName: String, htmlURL: URL, assets: [ReleaseAsset]) {
+    public init(tagName: String, htmlURL: URL, assets: [ReleaseAsset], prerelease: Bool = false, draft: Bool = false) {
         self.tagName = tagName
         self.htmlURL = htmlURL
         self.assets = assets
+        self.prerelease = prerelease
+        self.draft = draft
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        tagName = try container.decode(String.self, forKey: .tagName)
+        htmlURL = try container.decode(URL.self, forKey: .htmlURL)
+        assets = try container.decode([ReleaseAsset].self, forKey: .assets)
+        prerelease = try container.decodeIfPresent(Bool.self, forKey: .prerelease) ?? false
+        draft = try container.decodeIfPresent(Bool.self, forKey: .draft) ?? false
     }
 }
 
@@ -60,5 +76,22 @@ public enum UpdatePlanner {
 
     static func isAllowed(_ url: URL, allowFileURLs: Bool) -> Bool {
         url.scheme == "https" || (allowFileURLs && url.isFileURL)
+    }
+
+    // MARK: Beta channel
+
+    /// The release for this channel: the highest version, betas only when `includeBeta`. A stable release numbered
+    /// higher than the newest beta wins, which is how beta users come back to stable.
+    public static func choose(from releases: [Release], includeBeta: Bool) -> Release? {
+        releases
+            .filter { !$0.draft && (includeBeta || !$0.prerelease) }
+            .max { isNewerVersion(normalizedVersion($1.tagName), than: normalizedVersion($0.tagName)) }
+    }
+
+    /// True when `installedVersion` is newer than the last beta that was installed: a stable version has
+    /// overtaken it, so the beta is over and the switch goes off.
+    public static func betaIsOver(installedVersion: String, lastBeta: String?) -> Bool {
+        guard let lastBeta else { return false }
+        return isNewerVersion(installedVersion, than: lastBeta)
     }
 }

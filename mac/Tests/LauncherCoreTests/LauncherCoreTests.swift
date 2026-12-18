@@ -65,6 +65,38 @@ private func release(tag: String, assets: [String]) -> Release {
     #expect(version == "0.20.1")
 }
 
+// MARK: Beta channel
+
+private func channelRelease(_ tag: String, prerelease: Bool = false, draft: Bool = false) -> Release {
+    Release(tagName: tag, htmlURL: URL(string: "https://example.com/\(tag)")!, assets: [], prerelease: prerelease, draft: draft)
+}
+
+@Test func stableChannelNeverOffersBetasOrDrafts() {
+    let releases = [channelRelease("v0.38.6"), channelRelease("v0.39.0", prerelease: true), channelRelease("v0.40.0", draft: true)]
+    #expect(UpdatePlanner.choose(from: releases, includeBeta: false)?.tagName == "v0.38.6")
+}
+
+@Test func betaChannelTakesTheHighestVersion() {
+    let releases = [channelRelease("v0.38.6"), channelRelease("v0.39.0", prerelease: true), channelRelease("v0.38.5")]
+    #expect(UpdatePlanner.choose(from: releases, includeBeta: true)?.tagName == "v0.39.0")
+    // a stable release numbered higher than the beta wins: back to stable
+    #expect(UpdatePlanner.choose(from: releases + [channelRelease("v0.39.1")], includeBeta: true)?.tagName == "v0.39.1")
+    #expect(UpdatePlanner.choose(from: [], includeBeta: true) == nil)
+}
+
+@Test func betaEndsOnlyWhenAHigherVersionRuns() {
+    #expect(UpdatePlanner.betaIsOver(installedVersion: "0.39.1", lastBeta: "0.39.0"))
+    #expect(!UpdatePlanner.betaIsOver(installedVersion: "0.39.0", lastBeta: "0.39.0"))
+    #expect(!UpdatePlanner.betaIsOver(installedVersion: "0.39.1", lastBeta: nil))
+}
+
+@Test func releaseDecodesPrereleaseFlag() throws {
+    let json = #"[{"tag_name":"v0.39.0","html_url":"https://example.com/a","assets":[],"prerelease":true,"draft":false},{"tag_name":"v0.38.6","html_url":"https://example.com/b","assets":[]}]"#
+    let releases = try JSONDecoder().decode([Release].self, from: Data(json.utf8))
+    #expect(releases[0].prerelease && !releases[0].draft)
+    #expect(!releases[1].prerelease)
+}
+
 // MARK: Signatures
 
 @Test func signatureVerification() throws {

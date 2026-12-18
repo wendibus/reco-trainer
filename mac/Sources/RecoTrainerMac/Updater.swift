@@ -25,11 +25,28 @@ enum Updater {
     static let feedOverride: URL? = ProcessInfo.processInfo.environment["RECO_UPDATE_FEED"].flatMap(URL.init(string:))
     static var allowsFileURLs: Bool { feedOverride != nil }
 
-    static func fetchLatestRelease() async throws -> Release {
+    /// The release for this channel: releases/latest for stable (never a beta), the newest of all releases for beta.
+    static func fetchRelease(includeBeta: Bool) async throws -> Release? {
         if let feed = feedOverride, feed.isFileURL {
-            return try JSONDecoder().decode(Release.self, from: Data(contentsOf: feed))
+            let data = try Data(contentsOf: feed)
+            let releases: [Release]
+            if let list = try? JSONDecoder().decode([Release].self, from: data) {
+                releases = list
+            } else {
+                releases = [try JSONDecoder().decode(Release.self, from: data)]
+            }
+            return UpdatePlanner.choose(from: releases, includeBeta: includeBeta)
         }
-        var request = URLRequest(url: feedOverride ?? URL(string: "https://api.github.com/repos/wendibus/reco-trainer/releases/latest")!)
+        let base = "https://api.github.com/repos/wendibus/reco-trainer/releases"
+        let data = try await get(feedOverride ?? URL(string: includeBeta ? base + "?per_page=30" : base + "/latest")!)
+        if includeBeta {
+            return UpdatePlanner.choose(from: try JSONDecoder().decode([Release].self, from: data), includeBeta: true)
+        }
+        return try JSONDecoder().decode(Release.self, from: data)
+    }
+
+    private static func get(_ url: URL) async throws -> Data {
+        var request = URLRequest(url: url)
         request.setValue("RecoTrainerMac", forHTTPHeaderField: "User-Agent")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.timeoutInterval = 10
@@ -37,7 +54,7 @@ enum Updater {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
-        return try JSONDecoder().decode(Release.self, from: data)
+        return data
     }
 
     /// Downloads the payload and its signature, verifies the signature, then installs it.

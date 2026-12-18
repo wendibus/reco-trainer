@@ -1,3 +1,4 @@
+import { RELEASE_CHANNEL, channelText } from './updateChannel';
 import ProjectMenu, { NewProjectDialog, sportOptions } from './ProjectMenu';
 import { useEffect, useRef, useState } from 'react';
 import AppDialogs from './AppDialogs';
@@ -24,7 +25,7 @@ const LANGUAGES: [Language, string][] = [['de', 'Deutsch'], ['en', 'English'], [
 /** The interface in four steps: videos, label, check, train. */
 export default function StepsView({ trainer, onClassic }: { trainer: Trainer; onClassic: () => void }) {
   const {
-    api, availableUpdate, chooseLanguage, dismissUpdate, dismissedUpdateVersion, frames, h, hintsEnabled, isWorking, language, runML,
+    api, availableUpdate, betaUpdates, toggleBetaUpdates, inLauncher, channelNote, setChannelNote, chooseLanguage, dismissUpdate, dismissedUpdateVersion, frames, h, hintsEnabled, isWorking, language, runML,
     setCategory, setConsistencyOpen, setEditorKeys, setExportOpen, setOnboardingChoiceOpen, setSport, setWhatsNewOpen, setWorkspaceView,
     sport, t, toggleHints, trainedModel, useCuda, worker, workerOnline, workspaceView, x, framesReady, advanced, revealTrainingFolder, videoNames, fieldFor,
   } = trainer;
@@ -71,7 +72,7 @@ export default function StepsView({ trainer, onClassic }: { trainer: Trainer; on
   return <main className="steps-page app-window"><AppDialogs trainer={trainer} />
     {newProject && <NewProjectDialog trainer={trainer} onClose={() => setNewProject(false)} />}
     <header className="steps-header">
-      <div className="steps-brand"><svg width="50" height="20" viewBox="0 0 54 22" aria-hidden="true"><circle cx="9" cy="12" r="8" fill="#d9301c" /><path d="M20 4h16v16H20z" fill="#1d4fc4" /><path d="M46 3l8 17H38z" fill="#f4b90a" /></svg><h1>Reco Trainer</h1><ProjectMenu trainer={trainer} onNew={() => setNewProject(true)} /></div>
+      <div className="steps-brand"><svg width="50" height="20" viewBox="0 0 54 22" aria-hidden="true"><circle cx="9" cy="12" r="8" fill="#d9301c" /><path d="M20 4h16v16H20z" fill="#1d4fc4" /><path d="M46 3l8 17H38z" fill="#f4b90a" /></svg><h1>Reco Trainer</h1>{RELEASE_CHANNEL === 'beta' && <span className="beta-badge" data-hint={channelText[language].badge}>{channelText[language].beta}</span>}<ProjectMenu trainer={trainer} onNew={() => setNewProject(true)} /></div>
       <nav className="steps-nav" aria-label={s.stepsLabel}>{s.steps.map((name, index) => <button key={name} data-hint={s.stepHints[index]} type="button" aria-current={!sideView && step === index ? 'step' : undefined} className={finished[index] ? 'finished' : ''} onClick={() => go(index)}><b aria-hidden="true">{finished[index] ? '✓' : index + 1}</b>{name}</button>)}</nav>
       <div className="steps-menus" ref={menuRef}>
         <button data-hint={s.tools} type="button" aria-expanded={menu === 'tools'} onClick={() => setMenu(menu === 'tools' ? null : 'tools')}>{s.tools}</button>
@@ -93,6 +94,7 @@ export default function StepsView({ trainer, onClassic }: { trainer: Trainer; on
           <label className="steps-menu-row">{s.language}<select value={language} onChange={(event) => { chooseLanguage(event.target.value as Language); setOnboardingChoiceOpen(false); }}>{LANGUAGES.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
           <label className="steps-menu-row">{t.sport}<select value={sport} disabled={isWorking} onChange={(event) => { const next = event.target.value as Sport; setSport(next); setCategory(next === 'hockey' ? 'puck' : 'ball'); }}>{sportOptions(t).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
           <label className="steps-menu-row">{s.hints}<select value={hintsEnabled ? 'on' : 'off'} onChange={toggleHints}><option value="on">{s.on}</option><option value="off">{s.off}</option></select></label>
+          {!inLauncher && <label className="steps-menu-row" data-hint={betaUpdates ? channelText[language].on : channelText[language].off}>🧪 {channelText[language].beta}<input type="checkbox" checked={betaUpdates} onChange={toggleBetaUpdates} /></label>}
           <hr />
           <button data-hint={h.setup} type="button" disabled={isWorking} onClick={() => tool(() => void runML('/api/setup', { useCuda }))}>{t.setup}</button>
           {worker?.gpu?.offer && <button data-hint={h.gpuTest} type="button" disabled={isWorking} onClick={() => tool(() => void runML('/api/gpu-choice', { choice: 'yes' }))}>{gpuText[language].test}</button>}
@@ -103,7 +105,8 @@ export default function StepsView({ trainer, onClassic }: { trainer: Trainer; on
         </div>}
       </div>
     </header>
-    {availableUpdate && availableUpdate.version !== dismissedUpdateVersion && <div className="update-banner"><span>{t.updateAvailable(availableUpdate.version)}</span><a href={availableUpdate.url} target="_blank" rel="noreferrer" className="update-banner-download">{t.updateDownload}</a><button data-hint={h.dismiss} type="button" className="update-banner-dismiss" onClick={() => dismissUpdate(availableUpdate.version)}>{t.updateDismiss}</button></div>}
+    {channelNote && <div className="update-banner"><span>🧪 {channelNote.kind === 'off' ? channelText[language].offNote : channelText[language].backToStable(channelNote.version)}</span><button data-hint={h.dismiss} type="button" className="update-banner-dismiss" onClick={() => setChannelNote(null)}>{t.close}</button></div>}
+    {availableUpdate && availableUpdate.version !== dismissedUpdateVersion && <div className="update-banner"><span>{availableUpdate.beta ? channelText[language].available(availableUpdate.version) : t.updateAvailable(availableUpdate.version)}</span><a href={availableUpdate.url} target="_blank" rel="noreferrer" className="update-banner-download">{t.updateDownload}</a><button data-hint={h.dismiss} type="button" className="update-banner-dismiss" onClick={() => dismissUpdate(availableUpdate.version)}>{t.updateDismiss}</button></div>}
     {(!workerOnline || worker?.error) && <div className="steps-error" role="alert">{workerOnline ? worker?.error : t.offline}</div>}
     <div className="steps-main">{workspaceView === 'benchmark' ? <CompareModels trainer={trainer} go={go} />
       : workspaceView === 'simulation' ? <RecoView key={worker?.projectRoot} {...trackingProps(trainer)} onHardCases={() => setWorkspaceView('hard-cases')} />
