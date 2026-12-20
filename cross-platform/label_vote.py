@@ -3,7 +3,9 @@
 SAM 3 and the detector search independently. A box both find has two of three votes and is accepted.
 A box only one of them finds is disputed: the VLM looks at it and decides. A detector that never
 learned a class abstains there, which is no vote against. Without the VLM a disputed box stays, and
-its image is flagged for review. Standard library only.
+its image is flagged for review. For the ball the detector's vote can be required: a ball only SAM 3
+finds is then left out, because a tester measured that this removes almost all false balls (56 to 6 at
+0.35) for few missed ones, mostly under 12 pixels. Standard library only.
 """
 
 from __future__ import annotations
@@ -96,12 +98,14 @@ def one_box_per_person(boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [box for box in boxes if id(box) not in gone]
 
 
-def vote(sam: list[dict[str, Any]], model: list[dict[str, Any]], known: set[str], generic: set[str]) -> list[dict[str, Any]]:
+def vote(sam: list[dict[str, Any]], model: list[dict[str, Any]], known: set[str], generic: set[str],
+         model_required: set[str] = frozenset()) -> list[dict[str, Any]]:
     """The boxes of both methods as one list, each with "votes" and, when they disagree, "disputed".
 
     known:   classes the detector can find; for all others it abstains.
     generic: classes it only knows in general (the base model's "person" as "player"): it confirms
              that somebody is there, but has no opinion on the role.
+    model_required: classes whose box needs the detector's vote; only counts where it knows the class.
     """
     pairs = dict(match(sam, model))
     result = []
@@ -113,6 +117,8 @@ def vote(sam: list[dict[str, Any]], model: list[dict[str, Any]], known: set[str]
             # A model that never learned SAM 3's role cannot object to it.
             if partner["category"] != box["category"] and partner["category"] not in generic and box["category"] in known:
                 box["disputed"] = "role"
+        elif box["category"] in model_required and box["category"] in known and box["category"] not in generic:
+            continue
         elif box["category"] in known or (group(box["category"]) == "person" and "player" in generic):
             box["votes"]["model"] = False
             box["disputed"] = "found-by-one"

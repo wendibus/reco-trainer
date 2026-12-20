@@ -50,6 +50,17 @@ class VoteTests(unittest.TestCase):
         far = label_vote.vote([box("ball", 100, 100, 8, 8)], [box("ball", 120, 100, 8, 8)], {"ball"}, set())
         self.assertEqual(len(far), 2)
 
+    def test_a_ball_can_require_the_models_vote(self):
+        sam = [box("ball", 100, 100, 8, 8), box("ball", 400, 300, 8, 8), box("player", 10, 10, 40, 90)]
+        model = [box("ball", 104, 102, 8, 8)]
+        kept = label_vote.vote(sam, model, {"ball", "player"}, set(), {"ball"})
+        self.assertEqual([(item["category"], item["x"]) for item in kept], [("ball", 100), ("player", 10)])
+        self.assertEqual(kept[1]["disputed"], "found-by-one")  # only the ball needs the model
+        # Without the rule the ball only SAM 3 found stays, disputed.
+        self.assertEqual(len(label_vote.vote(sam, model, {"ball", "player"}, set())), 3)
+        # A model that never learned the ball cannot be required: it abstains.
+        self.assertEqual(len(label_vote.vote(sam, [], {"player"}, set(), {"ball"})), 3)
+
     def test_role_is_disputed_only_with_a_trained_opinion(self):
         sam, model = [box("referee", 0, 0)], [box("player", 0, 0)]
         self.assertEqual(label_vote.vote(sam, model, {"player", "referee"}, set())[0]["disputed"], "role")

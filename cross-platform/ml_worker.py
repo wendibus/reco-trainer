@@ -2568,7 +2568,8 @@ def ml_label_detect(args: argparse.Namespace) -> None:
             referees_by_clothing(region.path, model_boxes, clothing, int((info.get("limits") or {}).get("referee") or referee_limit))
         if after_sam:
             others = [box for box in frame.get("annotations", []) if box.get("labelRun") != args.run]
-            run_boxes = label_vote.vote(sam_boxes, model_boxes, known, generic)
+            required = {category for category in categories if label_vote.group(category) == "ball"} if getattr(args, "ball_needs_model", False) else set()
+            run_boxes = label_vote.vote(sam_boxes, model_boxes, known, generic, required)
             info["voted"] = bool(detectors)
         else:
             others, run_boxes = frame.get("annotations", []), model_boxes
@@ -6938,6 +6939,7 @@ def build_parser() -> argparse.ArgumentParser:
     detect_parser.add_argument("--tier", default="auto")
     detect_parser.add_argument("--teacher", default="auto")
     detect_parser.add_argument("--final", action="store_true", help="no VLM follows: apply the squad limits now")
+    detect_parser.add_argument("--ball-needs-model", action="store_true", help="a ball only SAM 3 finds is left out where the model knows the ball")
     detect_parser.add_argument("--language", default="de")
     detect_parser.set_defaults(func=ml_label_detect)
 

@@ -778,9 +778,9 @@ def ml_labeling_job(payload: dict, stages_before: int = 0) -> None:
             detect_result = run_logged([
                 str(ml_python), str(find_ml_worker()), "ml-label-detect", "--project", str(root), "--run", run,
                 "--model", size, "--categories", ",".join(categories), "--tier", tier_argument(payload), "--teacher", teacher, "--thresholds", json.dumps(thresholds),
-                *([] if vlm_check else ["--final"]), "--language", STATE.language,
+                *([] if vlm_check else ["--final"]), *(["--ball-needs-model"] if payload.get("ballNeedsModel", True) else []), "--language", STATE.language,
             ]) or {}
-            summary["model"] = {"package": active.get("packageID"), "name": active.get("displayName") or active.get("packageID"), "size": size,
+            summary["model"] = {"package": active.get("packageID"), "name": active.get("displayName") or active.get("packageID"), "size": size, "ballNeedsModel": bool(payload.get("ballNeedsModel", True)),
                                 "detectors": detect_result.get("detectors") or [], "minutes": round((time.time() - stage_started) / 60, 1)}
             raise_if_cancelled()
         tests = sum(1 for frame in new_frames if frame.get("heldOut"))

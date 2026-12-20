@@ -35,6 +35,7 @@
   then Qwen (`ml-label-verify`). `label_vote.py` holds the majority rule; only disputed boxes go to Qwen.
 - Runs on project images set `mlLabeling.existing`: their files and earlier boxes must never be changed or deleted.
 - "Extend dataset" and the independent test (`expand_dataset`) call the same job with scope `candidates`.
+- "Ball only when your model finds it too" (`ballNeedsModel`, on by default, `--ball-needs-model`): a ball only SAM 3 finds is left out where the own model knows the ball. A tester measured 56 to 6 false balls at 0.35, 85 to 74 found of 94.
 - Referee clothing (`referees_by_clothing`) is only a hint for models that never learned referees; it overrules nobody.
 
 ## Two interfaces (transition)
