@@ -8,6 +8,27 @@ type Item = { title: string; text: string };
  *  number in the header opens it again. Add the next version's entry at the top. */
 export const WHATS_NEW: { version: string; items: Record<Language, Item[]> }[] = [
   {
+    version: '0.39.4',
+    items: {
+      de: [
+        { title: 'Ball nur mit Stimme deines Modells', text: 'Beim Labeln mit SAM 3 und deinem Modell wird ein Ball, den nur SAM 3 findet, weggelassen. Das spart fast alle falschen Bälle; dafür fehlen manche sehr kleine. Abschalten kannst du das im Labeling-Dialog.' },
+        { title: 'Welches Modell labelt', text: 'Der Labeling-Dialog zeigt unter „Eigenes Modell“ den Namen und die Größe deines aktiven Modells.' },
+      ],
+      en: [
+        { title: 'Ball only with your model’s vote', text: 'When labeling with SAM 3 and your model, a ball only SAM 3 finds is left out. This removes almost all false balls; some very small ones are missed. You can switch it off in the labeling dialog.' },
+        { title: 'Which model labels', text: 'The labeling dialog shows the name and size of your active model under “Your own model”.' },
+      ],
+      es: [
+        { title: 'Balón solo con el voto de tu modelo', text: 'Al etiquetar con SAM 3 y tu modelo, se omite un balón que solo encuentra SAM 3. Así desaparecen casi todos los balones falsos; faltan algunos muy pequeños. Puedes desactivarlo en el diálogo de etiquetado.' },
+        { title: 'Qué modelo etiqueta', text: 'El diálogo de etiquetado muestra el nombre y el tamaño de tu modelo activo en «Tu propio modelo».' },
+      ],
+      fr: [
+        { title: 'Ballon seulement avec le vote de ton modèle', text: 'En annotant avec SAM 3 et ton modèle, un ballon que seul SAM 3 trouve est omis. Cela supprime presque tous les faux ballons ; quelques très petits manquent. Tu peux le désactiver dans la fenêtre d’annotation.' },
+        { title: 'Quel modèle annote', text: 'La fenêtre d’annotation affiche le nom et la taille de ton modèle actif sous « Votre propre modèle ».' },
+      ],
+    },
+  },
+  {
     version: '0.39.3',
     items: {
       de: [
