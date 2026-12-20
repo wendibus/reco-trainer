@@ -501,6 +501,16 @@ class RefreshKeepsFramesOfMissingVideosTests(unittest.TestCase):
         finally:
             ml_labeling.ML_LABELING["videos"] = []
 
+    def test_the_dialog_names_the_active_model(self):
+        import ml_labeling
+        library = {"activePackageID": "p2", "packages": [{"packageID": "p1", "displayName": "Old"}, {"packageID": "p2", "displayName": "Round 13", "modelSize": "small"}]}
+        with unittest.mock.patch.object(ml_labeling, "model_library_snapshot", return_value=library):
+            self.assertEqual(ml_labeling.active_model_summary(Path("/x")), {"name": "Round 13", "size": "small"})
+        with unittest.mock.patch.object(ml_labeling, "model_library_snapshot", return_value={"packages": []}):
+            self.assertIsNone(ml_labeling.active_model_summary(Path("/x")))
+        with unittest.mock.patch.object(ml_labeling, "model_library_snapshot", side_effect=OSError("broken")):
+            self.assertIsNone(ml_labeling.active_model_summary(Path("/x")))
+
     def test_new_moments_go_into_the_widest_gaps_and_never_into_the_test_part(self):
         import ml_labeling
         self.assertEqual(ml_labeling.moments_between([0, 10, 80], 100, 2), [45.0, 62.5])

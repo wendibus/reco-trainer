@@ -385,6 +385,18 @@ def more_images_job(payload: dict) -> None:
             path.unlink(missing_ok=True)
 
 
+def active_model_summary(root: Path) -> dict | None:
+    """Name and size of the active model in the library, so the dialog can say which model labels."""
+    try:
+        library = model_library_snapshot(root)
+    except Exception:
+        return None
+    active = next((item for item in library.get("packages") or [] if item.get("packageID") == library.get("activePackageID")), None)
+    if not active:
+        return None
+    return {"name": active.get("displayName") or active.get("packageID"), "size": active.get("modelSize")}
+
+
 def ml_labeling_info() -> dict:
     """What the labeling dialog offers: the chosen videos (if any), the images already in the project,
     the classes, and which of the three methods this computer and project have."""
@@ -395,6 +407,7 @@ def ml_labeling_info() -> dict:
     frames = [frame for frame in project.get("frames") or [] if not frame.get("emptyConfirmed")]
     trained = trained_classes(root, project)
     return {
+        "activeModel": active_model_summary(root),
         "folder": str(ML_LABELING["folder"] or ""),
         "videos": video_list(project),
         "images": {

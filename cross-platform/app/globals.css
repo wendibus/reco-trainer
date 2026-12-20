@@ -641,6 +641,7 @@ button:disabled[data-hint] { pointer-events:none; }
 .ml-labeling-videos small { color:#637087; font-weight:400; }
 .ml-labeling-autotest { margin:0 0 10px; font-weight:650; }
 .ml-labeling-classes > small, .ml-labeling-voter small { color:#637087; font-size:12px; line-height:1.4; }
+.ml-labeling-voter small.ml-labeling-active-model { color:#24324a; font-weight:600; }
 .ml-labeling-source { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; }
 .ml-labeling-source select, .ml-labeling-voter select { padding:7px 9px; border:1px solid #c8d1dd; border-radius:7px; font:inherit; }
 .ml-labeling-voters { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px; }
