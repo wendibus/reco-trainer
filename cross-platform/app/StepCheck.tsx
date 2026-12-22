@@ -117,10 +117,13 @@ export default function StepCheck({ trainer, go }: StepProps) {
       <p aria-live="polite">{s.left(queue.length)}</p>
       <svg className="steps-loupe" viewBox={`${box.x + box.width / 2 - radius} ${box.y + box.height / 2 - radius} ${radius * 2} ${radius * 2}`} aria-hidden="true"><image href={`${api}/api/frame?id=${encodeURIComponent(frame.id)}&s=${frame.width}x${frame.height}`} width={frame.width} height={frame.height} /></svg>
       <div><h2>{s.question(categoryName(box.category))}</h2>{box.confidence != null && <p>{s.confidence(Math.round(box.confidence * 100))}</p>}<p>{s.redraw}</p></div>
-      <button data-hint={s.yes(categoryName(box.category))} type="button" className="primary-button" onClick={() => void answer(box.category)} disabled={saving}>{s.yes(categoryName(box.category))} <kbd>Enter</kbd></button>
+      <div className="steps-verdict">
+        <button data-hint={s.yes(categoryName(box.category))} type="button" className="primary-button" onClick={() => void answer(box.category)} disabled={saving}>{s.yes(categoryName(box.category))} <kbd>Enter</kbd></button>
+        <button data-hint={s.noHint(categoryName(box.category))} type="button" className="secondary-button steps-no" onClick={() => void answer(null)} disabled={saving}>{s.no} <kbd>0</kbd></button>
+      </div>
+      {categories.some((name) => name !== box.category) && <p className="steps-other">{s.other}</p>}
       <div className="steps-answers">
         {categories.map((name, index) => name === box.category ? null : <button key={name} data-hint={categoryName(name)} type="button" className="secondary-button" onClick={() => void answer(name)} disabled={saving}><ClassShape name={name} color={categoryColor(name)} /><span>{categoryName(name)}</span><kbd>{index + 1}</kbd></button>)}
-        <button data-hint={s.nothing} type="button" className="secondary-button" onClick={() => void answer(null)} disabled={saving}><span>{s.nothing}</span><kbd>0</kbd></button>
       </div>
       {undo.length > 0 && <button data-hint={s.undo} type="button" className="steps-link" onClick={() => void takeBack()} disabled={saving}>{s.undo}</button>}
     </aside>

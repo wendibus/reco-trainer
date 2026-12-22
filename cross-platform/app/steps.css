@@ -96,6 +96,10 @@ div.steps-add { cursor:default; padding:18px; text-align:center; }
 .asking .steps-work { padding:0; }
 .asking .editor-shell { border-radius:0; box-shadow:none; }
 .steps-loupe { align-self:center; flex:none; width:170px; height:170px; border:4px solid var(--label); border-radius:50%; background:var(--stage); }
+.steps-verdict { display:grid; grid-template-columns:3fr 2fr; gap:8px; }
+.steps-verdict button { min-height:44px; font-size:15px; }
+.steps-page .steps-verdict .steps-no { min-height:44px; font-size:15px; font-weight:600; }
+.steps-question .steps-other { margin-bottom:-8px; font-size:13px; }
 .steps-answers { display:grid; grid-template-columns:auto auto; gap:8px; }
 .steps-answers button { display:flex; align-items:center; gap:8px; min-height:40px; font-size:13px; text-align:left; }
 .steps-answers span { flex:1; min-width:0; overflow-wrap:anywhere; }

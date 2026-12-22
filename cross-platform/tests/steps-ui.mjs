@@ -93,6 +93,7 @@ try {
   const left = (count) => page.getByText(count === 1 ? '1 uncertain box left' : `${count} uncertain boxes left`).waitFor();
   await left(2); await page.getByRole('heading', { name: /Ball/ }).waitFor();  // the least certain box comes first
   await page.keyboard.press('Enter'); await left(1);
+  await page.getByRole('button', { name: /^No 0$/ }).waitFor();  // a clear No next to Yes
   assert.equal(state.frames[1].annotations[0].source, 'manual');
   await page.keyboard.press('3');
   await page.getByRole('heading', { name: 'Nothing uncertain left' }).waitFor();
