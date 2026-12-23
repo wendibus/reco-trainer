@@ -4992,6 +4992,125 @@ def train_batch(args: argparse.Namespace) -> None:
     print(json.dumps({"recommended": report["recommended"], "done": sum(item["status"] == "done" for item in results), "total": len(results)}), flush=True)
 
 
+def keep_best(args: argparse.Namespace) -> None:
+    """After a cancelled training: file the best checkpoint of the run so far, as a finished
+    training would (evaluate on validation and test, lastTraining, model library, activate when
+    better). Only a checkpoint written by this run (newer than --since) is taken."""
+    project_root = Path(args.project).resolve()
+    document = require_project(project_root, args.language)
+    name = str(args.model)
+    title = yolo_training.VARIANTS[name]["title"] if yolo_training.is_variant(name) else name.capitalize()
+    if yolo_training.is_variant(name):
+        raise SystemExit(localized(
+            args.language,
+            f"{title}: Bei YOLO-Modellen lässt sich der Zwischenstand eines abgebrochenen Trainings noch nicht übernehmen.",
+            f"{title}: for YOLO models the state of a cancelled training cannot be kept yet.",
+            f"{title}: en los modelos YOLO aún no se puede conservar el estado de un entrenamiento cancelado.",
+            f"{title} : pour les modèles YOLO, l’état d’un entraînement annulé ne peut pas encore être conservé.",
+        ))
+    run_dir = project_root / "runs" / name
+    checkpoint = next((run_dir / item for item in ("checkpoint_best_total.pth", "checkpoint_best_ema.pth") if (run_dir / item).is_file()), None)
+    if checkpoint is None or (args.since and checkpoint.stat().st_mtime < float(args.since)):
+        raise SystemExit(localized(
+            args.language,
+            f"{title}: Dieses Training hat noch kein bestes Modell gespeichert (das geschieht nach der ersten Epoche). Es gibt nichts zu übernehmen.",
+            f"{title}: this training has not saved a best model yet (that happens after the first epoch). There is nothing to keep.",
+            f"{title}: este entrenamiento aún no ha guardado un mejor modelo (eso ocurre tras la primera época). No hay nada que conservar.",
+            f"{title} : cet entraînement n’a pas encore enregistré de meilleur modèle (cela se fait après la première époque). Il n’y a rien à conserver.",
+        ))
+    dataset_root = project_root / "dataset"
+    if not (dataset_root / "valid" / "_annotations.coco.json").is_file():
+        raise SystemExit(localized(args.language, "Der Trainingsdatensatz fehlt; das Modell kann nicht bewertet werden.", "The training dataset is missing; the model cannot be evaluated.", "Falta el conjunto de entrenamiento; el modelo no se puede evaluar.", "Le jeu d’entraînement manque ; le modèle ne peut pas être évalué."))
+    stage(1, 2, localized(args.language, f"{title}: bestes Modell bewerten", f"{title}: evaluate the best model", f"{title}: evaluar el mejor modelo", f"{title} : évaluer le meilleur modèle"))
+    model_class = import_model_class(name, args.language)
+    device = detect_device()
+    try:
+        model = model_class(pretrain_weights=str(checkpoint), device=device)
+    except Exception as error:
+        raise SystemExit(localized(
+            args.language,
+            f"{title}: Der beste Checkpoint ließ sich nicht laden ({error}). Vermutlich wurde er beim Abbruch gerade geschrieben.",
+            f"{title}: the best checkpoint could not be loaded ({error}). It was probably being written at the moment of the cancel.",
+            f"{title}: no se pudo cargar el mejor checkpoint ({error}). Probablemente se estaba escribiendo al cancelar.",
+            f"{title} : le meilleur checkpoint n’a pas pu être chargé ({error}). Il était probablement en cours d’écriture lors de l’annulation.",
+        )) from error
+    emit(localized(args.language, "Bewerte das Modell auf dem Validierungssatz …", "Evaluating the model on the validation split …", "Evaluando el modelo en el conjunto de validación …", "Évaluation du modèle sur le jeu de validation …"))
+    validation_metrics = numeric_metrics(model.evaluate(dataset_dir=str(dataset_root), split="val"))
+    test_metrics: dict[str, float] = {}
+    if list((dataset_root / "test").glob("*.jpg")):
+        emit(localized(args.language, "Bewerte das Modell auf dem Testsatz …", "Evaluating the model on the test split …", "Evaluando el modelo en el conjunto de prueba …", "Évaluation du modèle sur le jeu de test …"))
+        raw = numeric_metrics(model.evaluate(dataset_dir=str(dataset_root), split="test"))
+        test_metrics = {"test/" + key.split("/", 1)[-1]: value for key, value in raw.items()}
+
+    stage(2, 2, localized(args.language, f"{title}: ins Archiv übernehmen", f"{title}: add to the library", f"{title}: añadir a la biblioteca", f"{title} : ajouter à la bibliothèque"))
+    epochs_done = None
+    try:
+        with (run_dir / "metrics.csv").open(newline="", encoding="utf-8") as handle:
+            epochs = [int(float(row["epoch"])) for row in csv.DictReader(handle) if row.get("val/ema_mAP_50_95") or row.get("val/mAP_50_95")]
+        epochs_done = max(epochs) + 1 if epochs else None
+    except (OSError, ValueError, KeyError, csv.Error):
+        pass
+    import training_tiles
+    frames = [frame for frame in document.get("frames", []) if trains_on(frame)]
+    splits, _ = split_frames(frames, args.language, document.get("videoRoles"))
+    annotations = [annotation for frame in frames for annotation in frame.get("annotations", [])]
+    result = {
+        "completedAt": datetime.now(timezone.utc).isoformat(),
+        "model": name,
+        "device": device,
+        "epochsRequested": None,
+        "epochsCompleted": epochs_done,
+        "autoEpochs": None,
+        "cancelled": True,
+        "tiled": any((dataset_root / "train").glob(f"{training_tiles.PREFIX}*.jpg")),
+        "frameCount": len(frames),
+        "annotatedFrames": sum(bool(frame.get("annotations")) for frame in frames),
+        "annotationCount": len(annotations),
+        "classes": sorted({annotation.get("category") for annotation in annotations}),
+        "splits": {key: len(items) for key, items in splits.items()},
+        "independentTest": len({frame.get("videoID") for frame in frames if not is_imported_frame(frame)}) >= 3,
+        "checkpoint": checkpoint.name,
+        "continuedFrom": None,
+        "resumeMode": None,
+        "performanceProfile": training_profile(name, device),
+        "validationMetrics": validation_metrics,
+        "testMetrics": test_metrics,
+    }
+    document = require_project(project_root, args.language)
+    document["lastTraining"] = result
+    document["trainingHistory"] = [*document.get("trainingHistory", []), result][-12:]
+    document["updatedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    atomic_json(project_file(project_root), document)
+    manifest_path, manifest, _ = archive_local_checkpoint(project_root, document, name, checkpoint, result, "local-training")
+    promote_if_better(project_root, manifest_path, manifest, args.language)
+
+    # A cancelled batch: this model counts as done, the ones that never started as skipped.
+    report_path = project_root / "batch-training" / "latest.json"
+    if report_path.is_file():
+        try:
+            report = load_json(report_path)
+            # The batch can mark the stopped step as failed a moment before it is stopped itself.
+            if report.get("finishedAt") is None and any(item.get("model") == name and item.get("status") in {"running", "failed"} for item in report.get("models", [])):
+                for item in report["models"]:
+                    if item.get("model") == name and item.get("status") in {"running", "failed"}:
+                        item.update(status="done", epochs=epochs_done, device=device, testMetrics=test_metrics, splits=result["splits"], mAP50=validation_metrics.get("val/mAP_50", validation_metrics.get("mAP_50")), cancelled=True)
+                    elif item.get("status") in {"waiting", "running"}:
+                        item.update(status="skipped", error=localized(args.language, "Batch-Training abgebrochen.", "Batch training cancelled.", "Entrenamiento por lotes cancelado.", "Entraînement par lots annulé."))
+                report["finishedAt"] = datetime.now(timezone.utc).isoformat()
+                report["recommended"] = recommended_model(report["models"])
+                atomic_json(report_path, report)
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            pass
+    emit(localized(
+        args.language,
+        f"Bester Stand von {title} übernommen: {manifest['displayName']}" + (f" (nach {epochs_done} Epochen)." if epochs_done else "."),
+        f"Best state of {title} kept: {manifest['displayName']}" + (f" (after {epochs_done} epochs)." if epochs_done else "."),
+        f"Mejor estado de {title} conservado: {manifest['displayName']}" + (f" (tras {epochs_done} épocas)." if epochs_done else "."),
+        f"Meilleur état de {title} conservé : {manifest['displayName']}" + (f" (après {epochs_done} époques)." if epochs_done else "."),
+    ))
+    print(json.dumps({"kept": manifest["displayName"], "model": name, "epochs": epochs_done}), flush=True)
+
+
 def combine_models(args: argparse.Namespace) -> None:
     """Build a combined ("baked") model from already-installed library models,
     each contributing only the categories it was assigned - e.g. one model's
@@ -6757,6 +6876,13 @@ def build_parser() -> argparse.ArgumentParser:
     batch_parser.add_argument("--rfdetr-python", help="interpreter for the RF-DETR models (AMD training environment)")
     batch_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
     batch_parser.set_defaults(func=train_batch)
+
+    keep_parser = commands.add_parser("keep-best", help="after a cancelled training: file the best checkpoint so far")
+    keep_parser.add_argument("--project", required=True)
+    keep_parser.add_argument("--model", choices=[*MODEL_CLASSES, *yolo_training.VARIANTS], required=True)
+    keep_parser.add_argument("--since", type=float, default=0.0, help="only a checkpoint newer than this Unix time")
+    keep_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
+    keep_parser.set_defaults(func=keep_best)
 
     sweep_parser = commands.add_parser("confidence-sweep")
     sweep_parser.add_argument("--project", required=True)

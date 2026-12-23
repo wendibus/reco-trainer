@@ -148,6 +148,7 @@ from worker_run import (  # standard library only: running ml_worker, pip and th
     run_json,
     run_logged,
     system_python,
+    WorkerUserError,
 )
 from worker_state import STATE, LocalState, localized, notify_change, wait_for_change  # noqa: F401 - LocalState for the tests
 
@@ -1605,6 +1606,10 @@ def simulation_video(payload: dict) -> Path:
 # sets it before it cancels the job; a plain cancel leaves it clear and the frames are deleted.
 SIMULATION_KEEP_PARTIAL = threading.Event()
 
+# What a cancelled training does with its best model so far. /api/training-cancel sets it before
+# it cancels the job (the dialog's default); a plain cancel leaves it clear and nothing is filed.
+TRAINING_KEEP_BEST = threading.Event()
+
 
 def read_partial_detections(path: Path) -> tuple[str | None, list[dict]]:
     """The frames a cancelled detection run finished (ml_worker --partial): the model's name
@@ -1812,6 +1817,59 @@ def cancel_simulation(payload: dict) -> dict:
     else:
         SIMULATION_KEEP_PARTIAL.clear()
     return JOBS.cancel(str(current["id"]))
+
+
+def cancel_training(payload: dict) -> dict:
+    """Cancel the running training; `keep` files the best model of the run so far (default yes)."""
+    current = JOBS.snapshot()["current"]
+    if not current or current.get("type") not in {"train", "train-batch"}:
+        raise RuntimeError(localized("Es läuft kein Training.", "No training is running.", "No hay ningún entrenamiento en curso.", "Aucun entraînement n’est en cours."))
+    if payload.get("keep", True):
+        TRAINING_KEEP_BEST.set()
+    else:
+        TRAINING_KEEP_BEST.clear()
+    return JOBS.cancel(str(current["id"]))
+
+
+def stopped_training_model(root: Path, action: str, model: str, since: float) -> str | None:
+    """The model a cancelled training was working on: for a batch the step that ran (or that the
+    batch marked failed a moment before it was stopped) and saved a best checkpoint in this run."""
+    if action == "train":
+        return model
+    try:
+        report = json.loads((root / "batch-training" / "latest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    newest: tuple[float, str] | None = None
+    for item in report.get("models", []):
+        name = str(item.get("model") or "")
+        if item.get("status") not in {"running", "failed"} or not name:
+            continue
+        times = [path.stat().st_mtime for path in (root / "runs" / name).glob("checkpoint_best_*.pth")] + [0.0]
+        if newest is None or max(times) > newest[0]:
+            newest = (max(times), name)
+    return newest[1] if newest else None
+
+
+def keep_best_after_cancel(root: Path, action: str, model: str, since: float, executable: Path, worker: Path, language: str, env: dict | None = None) -> str:
+    """Runs `ml_worker keep-best` after a cancelled training and returns the message for the user."""
+    name = stopped_training_model(root, action, model, since)
+    if name is None:
+        return localized("Training abgebrochen. Es gab noch kein Modell, das sich übernehmen ließ.", "Training cancelled. There was no model to keep yet.", "Entrenamiento cancelado. Aún no había ningún modelo que conservar.", "Entraînement annulé. Il n’y avait encore aucun modèle à conserver.")
+    CANCEL_REQUESTED.clear()
+    STATE.update(operation="train", busy=True, progress=0.0, error=None, message=localized("Bestes Modell wird übernommen …", "Keeping the best model …", "Conservando el mejor modelo …", "Conservation du meilleur modèle …"))
+    try:
+        command = [str(executable), str(worker), "keep-best", "--project", str(root), "--model", name, "--since", f"{since:.0f}", "--language", language]
+        result = run_logged(command, env) if env else run_logged(command)
+    except WorkerUserError as error:
+        return localized("Training abgebrochen. ", "Training cancelled. ", "Entrenamiento cancelado. ", "Entraînement annulé. ") + str(error)
+    kept = (result or {}).get("kept")
+    return localized(
+        f"Training abgebrochen. Das bisher beste Modell ist im Archiv: {kept}.",
+        f"Training cancelled. The best model so far is in the library: {kept}.",
+        f"Entrenamiento cancelado. El mejor modelo hasta ahora está en la biblioteca: {kept}.",
+        f"Entraînement annulé. Le meilleur modèle jusqu’ici est dans la bibliothèque : {kept}.",
+    )
 
 
 def extra_ball_boxes(existing: list[dict], found: list[dict]) -> list[dict]:
@@ -2263,6 +2321,10 @@ def ml_action(action: str, payload: dict) -> None:
     output_dirs: list[Path] = []
     before: dict[Path, float] = {}
     rocm_used = False
+    started = time.time()
+    executable = worker = None
+    language = "de"
+    model = "nano"
     try:
         root = STATE.project_root
         if root is None or not (root / "project.json").is_file():
@@ -2561,8 +2623,16 @@ def ml_action(action: str, payload: dict) -> None:
     except OperationCancelled:
         remove_job_outputs(output_dirs, before)
         message = cancelled_message(action)
-        STATE.append_log(message)
         root = STATE.project_root
+        if action in {"train", "train-batch"} and TRAINING_KEEP_BEST.is_set() and root and executable and worker:
+            try:
+                message = keep_best_after_cancel(root, action, str(payload.get("model") or model), started, Path(executable), Path(worker), language, rocm_training_env() if rocm_used else None)
+            except OperationCancelled:
+                message = cancelled_message(action)
+            except Exception as error:  # the training stays cancelled; say why nothing was kept
+                message = localized("Training abgebrochen. Das beste Modell ließ sich nicht übernehmen: ", "Training cancelled. The best model could not be kept: ", "Entrenamiento cancelado. No se pudo conservar el mejor modelo: ", "Entraînement annulé. Le meilleur modèle n’a pas pu être conservé : ") + str(error)
+        TRAINING_KEEP_BEST.clear()
+        STATE.append_log(message)
         STATE.update(project=load_project(root) if root else STATE.project, operation="cancelled", busy=False, progress=0.0, error=None, message=message)
     except Exception as error:
         STATE.append_log(str(error))
@@ -3315,6 +3385,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response({"ok": True, **(open_recent_project(payload) if self.path == "/api/open-project" else new_project(payload))})
             elif self.path == "/api/cancel":
                 job = JOBS.cancel(payload.get("jobId") or None)
+                self.json_response({"ok": True, "job": job})
+            elif self.path == "/api/training-cancel":
+                job = cancel_training(payload)
                 self.json_response({"ok": True, "job": job})
             elif self.path == "/api/simulation-cancel":
                 job = cancel_simulation(payload)

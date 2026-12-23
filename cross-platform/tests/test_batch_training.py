@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
@@ -218,3 +219,73 @@ class StaticContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KeepBestAfterCancelTests(unittest.TestCase):
+    """ml_worker keep-best: a cancelled training files its best checkpoint like a finished one."""
+
+    def project(self, root: Path) -> None:
+        frames = [{"id": f"f{index}", "videoID": "v", "timestamp": float(index), "reviewStatus": "reviewed", "annotations": [box(0, 0, "ball")]} for index in range(4)]
+        ml_worker.atomic_json(root / "project.json", {"sport": "basketball", "schemaVersion": 1, "frames": frames})
+        for split in ("train", "valid", "test"):
+            (root / "dataset" / split).mkdir(parents=True)
+            (root / "dataset" / split / "_annotations.coco.json").write_text("{}", encoding="utf-8")
+            (root / "dataset" / split / "a.jpg").write_bytes(b"")
+        (root / "dataset" / "train" / "tile-a-0.jpg").write_bytes(b"")
+        (root / "runs" / "nano").mkdir(parents=True)
+        (root / "runs" / "nano" / "metrics.csv").write_text("epoch,val/ema_mAP_50_95\n0,0.4\n0,\n1,0.5\n2,0.55\n", encoding="utf-8")
+
+    def args(self, root: Path, since: float = 0.0, model: str = "nano"):
+        import argparse
+        return argparse.Namespace(project=str(root), model=model, since=since, language="en")
+
+    def test_nothing_to_keep_without_a_checkpoint_of_this_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.project(root)
+            with self.assertRaises(SystemExit) as stop:
+                ml_worker.keep_best(self.args(root))
+            self.assertIn("nothing to keep", str(stop.exception.code))
+            (root / "runs" / "nano" / "checkpoint_best_ema.pth").write_bytes(b"old")
+            with self.assertRaises(SystemExit):
+                ml_worker.keep_best(self.args(root, since=4102444800))  # the checkpoint is older than the run
+
+    def test_yolo_is_refused_with_a_clear_message(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.project(root)
+            with self.assertRaises(SystemExit) as stop:
+                ml_worker.keep_best(self.args(root, model="yolo-nano"))
+            self.assertIn("YOLO", str(stop.exception.code))
+
+    def test_the_best_checkpoint_is_evaluated_filed_and_the_batch_closed(self):
+        class FakeModel:
+            def __init__(self, pretrain_weights, device):
+                self.weights = pretrain_weights
+
+            def evaluate(self, dataset_dir, split):
+                return {"mAP_50_95": 0.6 if split == "test" else 0.57, "mAP_50": 0.85}
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.project(root)
+            (root / "runs" / "nano" / "checkpoint_best_ema.pth").write_bytes(b"weights")
+            ml_worker.atomic_json(root / "batch-training" / "latest.json", {"finishedAt": None, "models": [
+                {"model": "nano", "status": "running"}, {"model": "small", "status": "waiting"}]})
+            with unittest.mock.patch.object(ml_worker, "import_model_class", lambda *_: FakeModel), \
+                 unittest.mock.patch.object(ml_worker, "detect_device", lambda: "cpu"), \
+                 unittest.mock.patch.object(ml_worker, "training_profile", lambda *_: {}):
+                ml_worker.keep_best(self.args(root))
+            document = json.loads((root / "project.json").read_text())
+            training = document["lastTraining"]
+            self.assertTrue(training["cancelled"])
+            self.assertTrue(training["tiled"])
+            self.assertEqual(training["epochsCompleted"], 3)
+            self.assertEqual(training["testMetrics"], {"test/mAP_50_95": 0.6, "test/mAP_50": 0.85})
+            manifests = list((root / "models" / "library").glob("*/manifest.json"))
+            self.assertEqual(len(manifests), 1)
+            self.assertTrue((root / "models" / "active.json").is_file())
+            report = json.loads((root / "batch-training" / "latest.json").read_text())
+            self.assertEqual([item["status"] for item in report["models"]], ["done", "skipped"])
+            self.assertIsNotNone(report["finishedAt"])
+            self.assertEqual(report["recommended"], "nano")

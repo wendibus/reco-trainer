@@ -32,6 +32,11 @@ FAKE_ML_WORKER = """
 import os, subprocess, sys, time
 from pathlib import Path
 args = sys.argv[1:]
+if "keep-best" in args:
+    project = Path(args[args.index("--project") + 1])
+    (project / "keep-best.args").write_text(" ".join(args))
+    print('{"kept": "Fake Nano", "model": "nano", "epochs": 3}', flush=True)
+    sys.exit(0)
 if "FAIL" in args:
     print("something broke", flush=True)
     sys.exit(3)
@@ -210,6 +215,48 @@ class CancelTests(JobTestCase):
         self.assertTrue(wait_until(lambda: self.finished(job["id"]) is not None, 10))
         self.assertEqual(self.finished(job["id"])["status"], "cancelled")
         self.assertIn("last saved checkpoint is kept", self.finished(job["id"])["message"])
+
+    def test_cancelled_training_can_keep_its_best_model(self):
+        job = local_worker.JOBS.submit("train", local_worker.ml_action, "train", {"language": "en", "epochs": 1, "model": "small"})
+        self.assertTrue(wait_until(lambda: (self.root / "grandchild.pid").is_file()))
+        local_worker.cancel_training({"keep": True})
+        self.assertTrue(wait_until(lambda: self.finished(job["id"]) is not None, 15))
+        self.assertEqual(self.finished(job["id"])["status"], "cancelled")
+        self.assertIn("best model so far is in the library: Fake Nano", self.finished(job["id"])["message"])
+        arguments = (self.root / "keep-best.args").read_text()
+        self.assertIn("--model small", arguments)
+        self.assertIn("--since", arguments)
+        self.assertFalse(local_worker.TRAINING_KEEP_BEST.is_set())
+
+    def test_keep_is_the_default_and_no_keeps_nothing(self):
+        job = local_worker.JOBS.submit("train", local_worker.ml_action, "train", {"language": "en", "epochs": 1})
+        self.assertTrue(wait_until(lambda: (self.root / "grandchild.pid").is_file()))
+        local_worker.cancel_training({"keep": False})
+        self.assertTrue(wait_until(lambda: self.finished(job["id"]) is not None, 10))
+        self.assertIn("last saved checkpoint is kept", self.finished(job["id"])["message"])
+        self.assertFalse((self.root / "keep-best.args").exists())
+        local_worker.TRAINING_KEEP_BEST.clear()
+        with mock.patch.object(local_worker.JOBS, "cancel", lambda job_id=None: {"id": job_id}), \
+             mock.patch.object(local_worker.JOBS, "snapshot", lambda: {"current": {"id": "x", "type": "train-batch"}}):
+            local_worker.cancel_training({})
+        self.assertTrue(local_worker.TRAINING_KEEP_BEST.is_set())
+        local_worker.TRAINING_KEEP_BEST.clear()
+
+    def test_training_cancel_without_a_training_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            local_worker.cancel_training({"keep": True})
+
+    def test_a_cancelled_batch_keeps_the_model_that_was_training(self):
+        report = {"finishedAt": None, "models": [{"model": "nano", "status": "done"}, {"model": "small", "status": "failed"}, {"model": "medium", "status": "running"}, {"model": "yolo-nano", "status": "waiting"}]}
+        local_worker.atomic_json(self.root / "batch-training" / "latest.json", report)
+        for name, age in (("nano", 0), ("small", 10), ("medium", 600)):
+            folder = self.root / "runs" / name
+            folder.mkdir(parents=True)
+            (folder / "checkpoint_best_ema.pth").write_bytes(b"x")
+            os.utime(folder / "checkpoint_best_ema.pth", (time.time() - age, time.time() - age))
+        # small was stopped a moment ago (and marked failed); medium only started, its checkpoint is old.
+        self.assertEqual(local_worker.stopped_training_model(self.root, "train-batch", "nano", time.time() - 300), "small")
+        self.assertEqual(local_worker.stopped_training_model(self.root, "train", "large", 0), "large")
 
     def test_cancel_endpoint_without_running_job_is_refused(self):
         with self.assertRaises(RuntimeError):
