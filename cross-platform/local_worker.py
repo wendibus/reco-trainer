@@ -1819,6 +1819,15 @@ def cancel_simulation(payload: dict) -> dict:
     return JOBS.cancel(str(current["id"]))
 
 
+def rfdetr_resolution_args(payload: dict) -> list[str]:
+    """--resolution for a larger RF-DETR input size; only the sizes the dialog offers are passed on."""
+    try:
+        resolution = int(payload.get("resolution") or 0)
+    except (TypeError, ValueError):
+        return []
+    return ["--resolution", str(resolution)] if resolution in (640, 768, 896) else []
+
+
 def cancel_training(payload: dict) -> dict:
     """Cancel the running training; `keep` files the best model of the run so far (default yes)."""
     current = JOBS.snapshot()["current"]
@@ -2521,6 +2530,7 @@ def ml_action(action: str, payload: dict) -> None:
             elif action == "train":
                 backup_project(root, "training")
                 args = ["train", "--project", str(root), "--model", model, "--epochs", str(int(payload.get("epochs", 20))), "--language", language]
+                args += rfdetr_resolution_args(payload)
                 executable, rocm_used = rocm_training_executable(executable)
                 if payload.get("freshStart"):
                     args.append("--fresh-start")
@@ -2555,6 +2565,7 @@ def ml_action(action: str, payload: dict) -> None:
                     args.append("--fresh-start")
                 if payload.get("sweep"):
                     args.append("--sweep")
+                args += rfdetr_resolution_args(payload)
                 if any(yolo_training.is_variant(item) for item in models):
                     image_size = int(payload.get("imageSize") or 640)
                     args += ["--image-size", str(image_size if image_size in yolo_training.IMAGE_SIZES else 640)]

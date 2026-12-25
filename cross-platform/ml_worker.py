@@ -489,7 +489,7 @@ def ensemble_member_model(package_dir: Path, member: dict[str, Any], language: s
     # importable here already (model_class itself required it), so this never
     # silently degrades at this call site the way it can at install time.
     verify_weights_pickle_safety(weight_path, language, str(member.get("packageID") or weight_path.name))
-    return accelerated_model(model_class(pretrain_weights=str(weight_path), device=detect_device()), weight_path, str(member["modelSize"]), language)
+    return accelerated_model(model_class(pretrain_weights=str(weight_path), device=detect_device(), **resolution_kwargs(None, member)), weight_path, str(member["modelSize"]), language)
 
 
 ONNX_FORMAT = "onnx-yolo"
@@ -862,6 +862,45 @@ def hardware_tier(override: str | None = None) -> str:
     return teachers.choose_tier(device, vram_gb, total_memory_bytes() / 1024**3)
 
 
+# RF-DETR's own input size per model; a model trained larger keeps its size in the library manifest
+# ("resolution") and in its run folder, and every load passes it on. Without it RF-DETR would quietly
+# shrink the position embeddings back to the default and look at the picture at the smaller size.
+DEFAULT_RESOLUTIONS = {"nano": 384, "small": 512, "medium": 576, "large": 704}
+# Larger choices for small balls: multiples of 64 (RF-DETR needs 32, its multi-scale steps 64), at most
+# 896, where one epoch of Small already takes about three times as long as at 512.
+RESOLUTION_CHOICES = (640, 768, 896)
+RESOLUTION_FILE = "reco-resolution.json"
+
+
+def training_resolution(size: str, requested: int | None) -> int:
+    """The size a model trains at: the chosen one, never smaller than the model's own."""
+    default = DEFAULT_RESOLUTIONS.get(size, 0)
+    return max(default, int(requested)) if requested and int(requested) in RESOLUTION_CHOICES else default
+
+
+def stored_resolution(weights: Path | None, manifest: dict[str, Any] | None = None) -> int | None:
+    """The input size a checkpoint was trained at, when it is not the model's default one."""
+    candidates: list[Any] = [(manifest or {}).get("resolution")]
+    if weights is not None:
+        for path in (weights.parent.parent / "manifest.json", weights.parent / RESOLUTION_FILE):
+            try:
+                candidates.append(load_json(path).get("resolution") if path.is_file() else None)
+            except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
+                continue
+    for value in candidates:
+        try:
+            if value and int(value) > 0 and int(value) % 32 == 0:
+                return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def resolution_kwargs(weights: Path | None, manifest: dict[str, Any] | None = None) -> dict[str, int]:
+    resolution = stored_resolution(weights, manifest)
+    return {"resolution": resolution} if resolution else {}
+
+
 def base_detector(size: str, language: str = "de"):
     """Apache-2.0 RF-DETR COCO model of any size N/S/M/L (XL/2XL are PML and not used)."""
     model_class = import_model_class(size, language)
@@ -894,6 +933,7 @@ def model_instance(project_root: Path, size: str, trained: bool, language: str =
     if checkpoint:
         verify_weights_pickle_safety(checkpoint, language, checkpoint.name)
         kwargs["pretrain_weights"] = str(checkpoint)
+        kwargs.update(resolution_kwargs(checkpoint))
         emit(localized(language, f"Lade trainiertes Modell: {checkpoint.name}", f"Loading trained model: {checkpoint.name}"))
     else:
         emit(localized(
@@ -1315,7 +1355,7 @@ def benchmark(args: argparse.Namespace) -> None:
             else:
                 model_class = import_model_class(str(manifest["modelSize"]), args.language)
                 verify_weights_pickle_safety(weight_path, args.language, package_id)
-                model = accelerated_model(model_class(pretrain_weights=str(weight_path), device=device), weight_path, str(manifest["modelSize"]), args.language)
+                model = accelerated_model(model_class(pretrain_weights=str(weight_path), device=device, **resolution_kwargs(weight_path, manifest)), weight_path, str(manifest["modelSize"]), args.language)
                 loaded_models.append(model)
                 profile = training_profile(str(manifest["modelSize"]), device)
                 batch_size = profile["batch_size"] if device != "cpu" else 1
@@ -1681,7 +1721,7 @@ def simulation_package_model(project_root: Path, package_id: str, ball_category:
         raise SystemExit(localized(language, f"Gewichtsdatei fehlt: {label}", f"Weights file is missing: {label}"))
     model_class = import_model_class(size, language)
     verify_weights_pickle_safety(weight_path, language, package_id)
-    return accelerated_model(model_class(pretrain_weights=str(weight_path), device=detect_device()), weight_path, size, language), size, classes, label
+    return accelerated_model(model_class(pretrain_weights=str(weight_path), device=detect_device(), **resolution_kwargs(weight_path, manifest)), weight_path, size, language), size, classes, label
 
 
 def box_iou_xywh(first: tuple[float, float, float, float], second: tuple[float, float, float, float]) -> float:
@@ -3795,6 +3835,7 @@ def archive_local_checkpoint(
             "annotationCount": sum(len(frame.get("annotations", [])) for frame in document.get("frames", []) if frame.get("reviewStatus") != "candidate"),
         },
         "weights": {"file": f"weights/{checkpoint.name}", "sha256": digest},
+        **({"resolution": resolution} if (resolution := (training_summary or {}).get("resolution") or stored_resolution(checkpoint)) else {}),
         "privacy": "This library entry contains model weights and aggregate metadata only; no videos or frames.",
     }
     final = project_root / "models" / "library" / package_id
@@ -3894,7 +3935,7 @@ def evaluate_trained_model(
     evaluated = model
     if best_checkpoint is not None:
         try:
-            evaluated = model_class(pretrain_weights=str(best_checkpoint), device=device)
+            evaluated = model_class(pretrain_weights=str(best_checkpoint), device=device, **resolution_kwargs(best_checkpoint))
         except Exception as error:
             evaluated = model
             emit(localized(
@@ -4014,6 +4055,12 @@ def train(args: argparse.Namespace) -> None:
     model_class = import_model_class(args.model, args.language)
     device = detect_device()
     profile = training_profile(args.model, device)
+    resolution = training_resolution(args.model, getattr(args, "resolution", None))
+    default_resolution = DEFAULT_RESOLUTIONS.get(args.model, resolution)
+    if resolution > default_resolution:
+        # Memory grows with the picture's area: fewer pictures per step, the same 16 per update.
+        batch_size = max(1, int(profile["batch_size"] * (default_resolution / resolution) ** 2))
+        profile = {**profile, "batch_size": batch_size, "grad_accum_steps": max(1, math.ceil(16 / batch_size))}
     output_dir = project_root / "runs" / args.model
     output_dir.mkdir(parents=True, exist_ok=True)
     # fresh_start means "guaranteed clean slate": ignore both an interrupted run's
@@ -4028,6 +4075,15 @@ def train(args: argparse.Namespace) -> None:
     resume_checkpoint = None if fresh_start else validate_resume_checkpoint(
         interrupted_run_checkpoint(project_root, args.model, document), dataset_root, args.language
     )
+    if resume_checkpoint is not None and (stored_resolution(resume_checkpoint) or default_resolution) != resolution:
+        emit(localized(
+            args.language,
+            "Der abgebrochene Lauf hatte eine andere Bildgröße; das Training beginnt neu.",
+            "The interrupted run used another image size; training starts anew.",
+            "La ejecución interrumpida usaba otro tamaño de imagen; el entrenamiento empieza de nuevo.",
+            "L’entraînement interrompu utilisait une autre taille d’image ; l’entraînement recommence.",
+        ))
+        resume_checkpoint = None
     resume_completed_epochs = checkpoint_completed_epochs(resume_checkpoint) if resume_checkpoint else None
     use_continuation_checkpoint = None if fresh_start else continuation_checkpoint
     archived_logs = archive_run_logs(output_dir)
@@ -4109,6 +4165,17 @@ def train(args: argparse.Namespace) -> None:
         "device": device,
         "gradient_checkpointing": profile["gradient_checkpointing"],
     }
+    if resolution != default_resolution:
+        model_kwargs["resolution"] = resolution
+        emit(localized(
+            args.language,
+            f"Bildgröße {resolution} px statt {default_resolution} px: kleine Bälle bleiben größer, jede Epoche dauert länger.",
+            f"Image size {resolution} px instead of {default_resolution} px: small balls stay larger, every epoch takes longer.",
+            f"Tamaño de imagen {resolution} px en lugar de {default_resolution} px: los balones pequeños quedan más grandes, cada época tarda más.",
+            f"Taille d’image {resolution} px au lieu de {default_resolution} px : les petits ballons restent plus grands, chaque époque dure plus longtemps.",
+        ))
+    # Every later load of this run's checkpoints reads the size from here (and from the library manifest).
+    atomic_json(output_dir / RESOLUTION_FILE, {"resolution": resolution})
     if resume_checkpoint is not None:
         emit(localized(
             args.language,
@@ -4263,6 +4330,7 @@ def train(args: argparse.Namespace) -> None:
             use_continuation_checkpoint.name if use_continuation_checkpoint else None
         ),
         "resumeMode": "full" if resume_checkpoint else "weights" if use_continuation_checkpoint else "base",
+        "resolution": resolution,
         "performanceProfile": profile,
         "validationMetrics": validation_metrics,
         "testMetrics": test_metrics,
@@ -4553,7 +4621,7 @@ def hub_score_on_own_images(project_root: Path, size: str, checkpoint: Path, lan
         if not valid:
             return None
         classes = sorted({annotation["category"] for frame in valid for annotation in frame["annotations"]})
-        model = import_model_class(size, language)(pretrain_weights=str(checkpoint), device=detect_device())
+        model = import_model_class(size, language)(pretrain_weights=str(checkpoint), device=detect_device(), **resolution_kwargs(checkpoint))
         label = localized(language, "Auf eigenen Bildern messen", "Measure on your own images", "Medir en tus imágenes", "Mesurer sur vos images")
         predictions, _ = run_benchmark_pass(model, valid, set(classes), str(document["sport"]), SWEEP_THRESHOLDS[0], 1, project_root, label, language, frames_root)
         del model
@@ -4678,6 +4746,8 @@ def hub_share(args: argparse.Namespace) -> None:
         yolo = is_onnx_manifest(manifest) and manifest.get("source") == "local-training" and size in model_hub.YOLO_SIZES and bool(manifest.get("trainWeights"))
         if manifest.get("source") == "hub" or manifest.get("ensemble") or (is_onnx_manifest(manifest) and not yolo) or size not in (model_hub.YOLO_SIZES if yolo else model_hub.HUB_SIZES):
             raise model_hub.HubError("only models you trained yourself, Nano, Small or Medium, can be shared")
+        if not yolo and (stored_resolution(None, manifest) or model_hub.HUB_SIZES[size]) != model_hub.HUB_SIZES[size]:
+            raise model_hub.HubError("models trained at another image size than the standard one cannot be shared yet")
         if yolo and not yolo_training.installed():
             raise model_hub.HubError(yolo_unavailable_message(args.language))
         model_hub.check_public_text(f"{args.name} {args.description} {args.camera}")
@@ -4794,7 +4864,7 @@ def confidence_sweep(args: argparse.Namespace) -> None:
     classes = sorted({annotation["category"] for frame in valid for annotation in frame["annotations"]})
     if checkpoint is not None:
         verify_weights_pickle_safety(checkpoint, args.language, checkpoint.name)
-        model = import_model_class(args.model, args.language)(pretrain_weights=str(checkpoint), device=detect_device())
+        model = import_model_class(args.model, args.language)(pretrain_weights=str(checkpoint), device=detect_device(), **resolution_kwargs(checkpoint))
     label = localized(args.language, "Confidence prüfen", "Check confidence", "Comprobar la confianza", "Vérifier la confiance")
     predictions, seconds = run_benchmark_pass(model, valid, set(classes), str(document["sport"]), SWEEP_THRESHOLDS[0], 1, project_root, label, args.language, frames_root)
     swept = sweep_thresholds(valid, predictions, classes)
@@ -4964,6 +5034,8 @@ def train_batch(args: argparse.Namespace) -> None:
             command += ["--anonymize-fraction", f"{float(args.anonymize_fraction):.2f}"]
         if yolo_training.is_variant(name):
             command += ["--image-size", str(int(getattr(args, "image_size", 640) or 640))]
+        elif getattr(args, "resolution", 0):
+            command += ["--resolution", str(int(args.resolution))]
         if rocm:
             emit(localized(args.language, f"{title}: Training auf der AMD-Karte (ROCm).", f"{title}: training on the AMD card (ROCm).", f"{title}: entrenamiento en la tarjeta AMD (ROCm).", f"{title} : entraînement sur la carte AMD (ROCm)."))
         code, _, tail = run_batch_step(command, title, number, len(results), ROCM_STEP_ENV if rocm else None, language=args.language)
@@ -5027,7 +5099,7 @@ def keep_best(args: argparse.Namespace) -> None:
     model_class = import_model_class(name, args.language)
     device = detect_device()
     try:
-        model = model_class(pretrain_weights=str(checkpoint), device=device)
+        model = model_class(pretrain_weights=str(checkpoint), device=device, **resolution_kwargs(checkpoint))
     except Exception as error:
         raise SystemExit(localized(
             args.language,
@@ -5074,6 +5146,7 @@ def keep_best(args: argparse.Namespace) -> None:
         "checkpoint": checkpoint.name,
         "continuedFrom": None,
         "resumeMode": None,
+        "resolution": stored_resolution(checkpoint) or DEFAULT_RESOLUTIONS.get(name),
         "performanceProfile": training_profile(name, device),
         "validationMetrics": validation_metrics,
         "testMetrics": test_metrics,
@@ -5189,6 +5262,7 @@ def combine_models(args: argparse.Namespace) -> None:
             "modelSize": model_size,
             "categories": sorted(categories),
             "sourceWeightPath": weight_path,
+            "resolution": stored_resolution(weight_path, source_manifest),
         })
     if len(model_sizes) > 1:
         raise SystemExit(localized(
@@ -5228,6 +5302,7 @@ def combine_models(args: argparse.Namespace) -> None:
                 "categories": member["categories"],
                 "weightsFile": f"weights/{destination_name}",
                 "sha256": sha256_file(destination),
+                **({"resolution": member["resolution"]} if member["resolution"] else {}),
             })
         manifest = {
             "schemaVersion": 2,
@@ -6002,7 +6077,7 @@ def export_model(args: argparse.Namespace) -> None:
 
     model_class = import_model_class(args.model, args.language)
     verify_weights_pickle_safety(checkpoint, args.language, checkpoint.name)
-    model = model_class(pretrain_weights=str(checkpoint), device="cpu")
+    model = model_class(pretrain_weights=str(checkpoint), device="cpu", **resolution_kwargs(checkpoint))
     export_dir = project_root / "exports" / args.format
     export_dir.mkdir(parents=True, exist_ok=True)
     output_name = f"reco-{document['sport']}-{args.model}"
@@ -6170,7 +6245,7 @@ def export_reco(args: argparse.Namespace) -> None:
                     if package_dir not in weight_path.parents or not weight_path.is_file():
                         raise SystemExit(localized(language, f"Gewichtsdatei fehlt: {label}", f"Weights file is missing: {label}", f"Falta el archivo de pesos: {label}", f"Fichier de poids manquant : {label}"))
                     verify_weights_pickle_safety(weight_path, language, str(args.package))
-                    model = import_model_class(size_name, language)(pretrain_weights=str(weight_path), device="cpu")
+                    model = import_model_class(size_name, language)(pretrain_weights=str(weight_path), device="cpu", **resolution_kwargs(weight_path, manifest))
                     member_categories = [item for item in categories]
                 else:
                     member_categories = [item for item in categories if item in set(member.get("categories", []))]
@@ -6855,6 +6930,7 @@ def build_parser() -> argparse.ArgumentParser:
     train_parser.add_argument("--project", required=True)
     train_parser.add_argument("--model", choices=[*MODEL_CLASSES, *yolo_training.VARIANTS], default="nano")
     train_parser.add_argument("--image-size", type=int, default=640, help="YOLO only: training and model input size")
+    train_parser.add_argument("--resolution", type=int, default=0, help="RF-DETR only: larger input size (640, 768 or 896); 0 keeps the model's own")
     train_parser.add_argument("--epochs", type=int, default=20)
     train_parser.add_argument("--category", nargs="+")
     train_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
@@ -6875,6 +6951,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch_parser.add_argument("--sweep", action="store_true", help="find the best confidence of every model afterwards")
     batch_parser.add_argument("--anonymize-fraction", type=float, default=0.0)
     batch_parser.add_argument("--image-size", type=int, default=640, help="YOLO only")
+    batch_parser.add_argument("--resolution", type=int, default=0, help="RF-DETR only: larger input size (640, 768 or 896)")
     batch_parser.add_argument("--rfdetr-python", help="interpreter for the RF-DETR models (AMD training environment)")
     batch_parser.add_argument("--language", choices=["de", "en", "es", "fr"], default="de")
     batch_parser.set_defaults(func=train_batch)

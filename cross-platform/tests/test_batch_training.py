@@ -316,3 +316,47 @@ class BenchmarkCandidatesTests(unittest.TestCase):
                 ml_worker.benchmark(argparse.Namespace(project=str(root), threshold=0.05, language="en"))
             report = json.loads((root / "benchmarks" / "latest.json").read_text())
             self.assertEqual([(item["packageID"], item["status"]) for item in report["results"]], [("reco-basketball-yolo-small-1", "completed")])
+
+
+class TrainingResolutionTests(unittest.TestCase):
+    """A larger RF-DETR input size is chosen in the dialog, kept with the model and used at every load."""
+
+    def test_only_offered_sizes_and_never_smaller_than_the_model(self):
+        self.assertEqual(ml_worker.training_resolution("small", 0), 512)
+        self.assertEqual(ml_worker.training_resolution("small", 768), 768)
+        self.assertEqual(ml_worker.training_resolution("small", 700), 512)  # not offered
+        self.assertEqual(ml_worker.training_resolution("large", 640), 704)  # smaller than Large's own
+
+    def test_the_size_is_found_next_to_the_weights(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder) / "runs" / "small"
+            run.mkdir(parents=True)
+            weights = run / "checkpoint_best_ema.pth"
+            weights.write_bytes(b"w")
+            self.assertEqual(ml_worker.resolution_kwargs(weights), {})
+            ml_worker.atomic_json(run / ml_worker.RESOLUTION_FILE, {"resolution": 768})
+            self.assertEqual(ml_worker.resolution_kwargs(weights), {"resolution": 768})
+            package = Path(folder) / "library" / "p"
+            (package / "weights").mkdir(parents=True)
+            ml_worker.atomic_json(package / "manifest.json", {"resolution": 640})
+            self.assertEqual(ml_worker.resolution_kwargs(package / "weights" / "x.pth"), {"resolution": 640})
+            self.assertEqual(ml_worker.resolution_kwargs(None, {"resolution": 896}), {"resolution": 896})
+
+    def test_the_library_manifest_keeps_the_size(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            run = root / "runs" / "small"
+            run.mkdir(parents=True)
+            checkpoint = run / "checkpoint_best_ema.pth"
+            checkpoint.write_bytes(b"weights")
+            document = {"sport": "basketball", "frames": []}
+            _, manifest, _ = ml_worker.archive_local_checkpoint(root, document, "small", checkpoint, {"resolution": 768}, "local-training")
+            self.assertEqual(manifest["resolution"], 768)
+
+    def test_the_worker_passes_on_only_the_offered_sizes(self):
+        import local_worker
+        self.assertEqual(local_worker.rfdetr_resolution_args({"resolution": 768}), ["--resolution", "768"])
+        self.assertEqual(local_worker.rfdetr_resolution_args({"resolution": 700}), [])
+        self.assertEqual(local_worker.rfdetr_resolution_args({}), [])
+        for value in ml_worker.RESOLUTION_CHOICES:
+            self.assertEqual(local_worker.rfdetr_resolution_args({"resolution": value}), ["--resolution", str(value)])

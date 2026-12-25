@@ -594,7 +594,7 @@ export function useTrainer() {
     setEpochs(Math.min(200, request.epochs));
     // One model with a fixed number of epochs stays the plain training it always was.
     if (request.models.length === 1 && request.models[0] === modelSize && !request.autoEpochs && !request.sweep) {
-      void runML('/api/train', { epochs: request.epochs, freshStart: request.freshStart, anonymizeFraction, newTestPercent: request.newTestPercent });
+      void runML('/api/train', { epochs: request.epochs, freshStart: request.freshStart, anonymizeFraction, newTestPercent: request.newTestPercent, resolution: request.resolution });
     } else {
       void runML('/api/train-batch', { ...request, anonymizeFraction });  // carries newTestPercent
     }
