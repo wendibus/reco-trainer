@@ -1264,7 +1264,9 @@ def benchmark(args: argparse.Namespace) -> None:
                     candidates.append((manifest_path.parent, manifest, None))
                 continue
             weight_path = (manifest_path.parent / "weights" / Path(str(manifest.get("weights", {}).get("file", ""))).name).resolve()
-            if manifest.get("modelSize") in MODEL_CLASSES and library_root in weight_path.parents and weight_path.is_file():
+            # RF-DETR checkpoints and ONNX detectors (a YOLO trained here, an imported model) are compared alike.
+            known = manifest.get("modelSize") in MODEL_CLASSES or (is_onnx_manifest(manifest) and weight_path.suffix == ".onnx")
+            if known and library_root in weight_path.parents and weight_path.is_file():
                 candidates.append((manifest_path.parent, manifest, weight_path))
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             continue

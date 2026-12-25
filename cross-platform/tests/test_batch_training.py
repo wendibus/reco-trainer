@@ -289,3 +289,30 @@ class KeepBestAfterCancelTests(unittest.TestCase):
             self.assertEqual([item["status"] for item in report["models"]], ["done", "skipped"])
             self.assertIsNotNone(report["finishedAt"])
             self.assertEqual(report["recommended"], "nano")
+
+
+class BenchmarkCandidatesTests(unittest.TestCase):
+    """The model comparison measures a YOLO trained here (an ONNX library entry) next to RF-DETR."""
+
+    def test_onnx_library_models_are_compared_too(self):
+        import argparse
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ml_worker.atomic_json(root / "project.json", {"sport": "basketball", "schemaVersion": 1, "frames": []})
+            frame = {"id": "f1", "relativePath": "frames/a.jpg", "width": 100, "height": 100,
+                     "annotations": [{"category": "ball", "x": 10, "y": 10, "width": 8, "height": 8}]}
+            ml_worker.atomic_json(root / "benchmarks" / "ground-truth.json", {"sport": "basketball", "datasetID": "x", "frames": [frame]})
+            package = root / "models" / "library" / "reco-basketball-yolo-small-1"
+            (package / "weights").mkdir(parents=True)
+            (package / "weights" / "reco-basketball-yolo-small-1.onnx").write_bytes(b"onnx")
+            ml_worker.atomic_json(package / "manifest.json", {
+                "packageID": "reco-basketball-yolo-small-1", "sport": "basketball", "modelSize": "yolo-small", "format": ml_worker.ONNX_FORMAT,
+                "classes": ["ball", "player"], "classNames": ["ball", "player"], "inputSize": 960,
+                "weights": {"file": "weights/reco-basketball-yolo-small-1.onnx"}})
+            found = [{"frameID": "f1", "category": "ball", "confidence": 0.9, "x": 10, "y": 10, "width": 8, "height": 8}]
+            with unittest.mock.patch.object(ml_worker, "load_onnx_package_model", lambda *_: object()), \
+                 unittest.mock.patch.object(ml_worker, "run_benchmark_pass", lambda *_args, **_kw: (found, 0.01)), \
+                 unittest.mock.patch.object(ml_worker, "detect_device", lambda: "cpu"):
+                ml_worker.benchmark(argparse.Namespace(project=str(root), threshold=0.05, language="en"))
+            report = json.loads((root / "benchmarks" / "latest.json").read_text())
+            self.assertEqual([(item["packageID"], item["status"]) for item in report["results"]], [("reco-basketball-yolo-small-1", "completed")])
