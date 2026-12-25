@@ -4059,7 +4059,7 @@ def train(args: argparse.Namespace) -> None:
     default_resolution = DEFAULT_RESOLUTIONS.get(args.model, resolution)
     if resolution > default_resolution:
         # Memory grows with the picture's area: fewer pictures per step, the same 16 per update.
-        batch_size = max(1, int(profile["batch_size"] * (default_resolution / resolution) ** 2))
+        batch_size = max(1, round(profile["batch_size"] * (default_resolution / resolution) ** 2))
         profile = {**profile, "batch_size": batch_size, "grad_accum_steps": max(1, math.ceil(16 / batch_size))}
     output_dir = project_root / "runs" / args.model
     output_dir.mkdir(parents=True, exist_ok=True)
