@@ -8,6 +8,31 @@ type Item = { title: string; text: string };
  *  number in the header opens it again. Add the next version's entry at the top. */
 export const WHATS_NEW: { version: string; items: Record<Language, Item[]> }[] = [
   {
+    version: '0.39.5',
+    items: {
+      de: [
+        { title: 'Bildgröße für RF-DETR', text: 'Im Trainingsdialog kannst du RF-DETR jetzt mit 640, 768 oder 896 px trainieren. Größer findet kleine Bälle deutlich besser, jede Epoche dauert aber länger; der Dialog zeigt ungefähr, wie viel. Vorgabe bleibt die Standardgröße des Modells.' },
+        { title: 'Abbrechen und behalten', text: 'Brichst du ein Training ab, fragt die App, ob das bisher beste Modell ins Modell-Archiv soll (Vorgabe: ja). Es wird dann noch auf Validierung und Test geprüft.' },
+        { title: 'Modellvergleich mit YOLO', text: 'Der Modellvergleich misst jetzt auch hier trainierte YOLO-Modelle, gleich wie RF-DETR, auch beim Ball nach Größe.' },
+      ],
+      en: [
+        { title: 'Image size for RF-DETR', text: 'In the training dialog you can now train RF-DETR at 640, 768 or 896 px. Larger finds small balls much better, but every epoch takes longer; the dialog shows roughly how much. The model’s standard size stays the default.' },
+        { title: 'Cancel and keep', text: 'When you cancel a training, the app asks whether the best model so far goes into the model library (default: yes). It is then tested on validation and test.' },
+        { title: 'Model comparison with YOLO', text: 'The model comparison now also measures YOLO models trained here, the same way as RF-DETR, including the ball by size.' },
+      ],
+      es: [
+        { title: 'Tamaño de imagen para RF-DETR', text: 'En el diálogo de entrenamiento ya puedes entrenar RF-DETR a 640, 768 o 896 px. Más grande detecta mucho mejor los balones pequeños, pero cada época tarda más; el diálogo muestra cuánto, aproximadamente. El tamaño estándar del modelo sigue siendo el predeterminado.' },
+        { title: 'Cancelar y conservar', text: 'Al cancelar un entrenamiento, la app pregunta si el mejor modelo hasta ahora va a la biblioteca de modelos (predeterminado: sí). Después se prueba en validación y prueba.' },
+        { title: 'Comparación de modelos con YOLO', text: 'La comparación de modelos ahora también mide los modelos YOLO entrenados aquí, igual que RF-DETR, también el balón por tamaño.' },
+      ],
+      fr: [
+        { title: 'Taille d’image pour RF-DETR', text: 'Dans la fenêtre d’entraînement, tu peux maintenant entraîner RF-DETR en 640, 768 ou 896 px. Plus grand détecte bien mieux les petits ballons, mais chaque époque dure plus longtemps ; la fenêtre indique à peu près combien. La taille standard du modèle reste la valeur par défaut.' },
+        { title: 'Annuler et garder', text: 'Quand tu annules un entraînement, l’app demande si le meilleur modèle jusqu’ici va dans la bibliothèque de modèles (par défaut : oui). Il est ensuite testé sur la validation et le test.' },
+        { title: 'Comparaison des modèles avec YOLO', text: 'La comparaison des modèles mesure maintenant aussi les modèles YOLO entraînés ici, comme RF-DETR, y compris le ballon par taille.' },
+      ],
+    },
+  },
+  {
     version: '0.39.4',
     items: {
       de: [
