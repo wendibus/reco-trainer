@@ -745,7 +745,7 @@ def start_more_images(payload: dict) -> dict:
         video = find_video_source(project, video_id, STATE.selected_folder)
         if video is None:
             return {"needsFile": True}
-    return {"job": JOBS.submit("more-images", more_images_job, {"videoID": video_id, "count": payload.get("count"), "video": str(video)})}
+    return {"job": JOBS.submit("more-images", more_images_job, {"videoID": video_id, "count": payload.get("count"), "part": payload.get("part"), "video": str(video)})}
 
 
 def select_folder() -> Path:
@@ -1446,6 +1446,9 @@ def ml_labeling_select(payload: dict) -> dict:
     if pick:  # what is already there comes last, so a full list never hides something new
         known = {str(frame.get("videoID")) for frame in project.get("frames") or []}
         videos = sorted(videos, key=lambda video: video_key(video) in known)
+    if pick and payload.get("append"):  # files from another folder join those already shown, in their places
+        shown = [info[0] for info in ML_LABELING["videos"] if info[0].is_file()]
+        videos = shown + [video for video in videos if video not in shown]
     videos = videos[:ML_LABELING_MAX_VIDEOS]
     if not videos:
         raise RuntimeError(localized("In diesem Ordner liegt kein Video (.mp4, .mov, .m4v).", "There is no video (.mp4, .mov, .m4v) in this folder.", "No hay ningún vídeo (.mp4, .mov, .m4v) en esta carpeta.", "Ce dossier ne contient aucune vidéo (.mp4, .mov, .m4v)."))

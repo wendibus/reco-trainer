@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import shutil
@@ -190,7 +191,7 @@ def video_list(project: dict) -> list[dict]:
     for index, (video, duration, width, height) in enumerate(ML_LABELING["videos"]):
         twin = next((name for name in sorted(names) if same_recording(name, video.name)), None) \
             or next((item["name"] for item in result if same_recording(item["name"], video.name) and abs(item["duration"] - duration) < 2), None)
-        result.append({"index": index, "name": video.name, "duration": duration, "width": width, "height": height, "known": video_key(video) in known, "twin": twin})
+        result.append({"index": index, "name": video.name, "folder": video.parent.name, "duration": duration, "width": width, "height": height, "known": video_key(video) in known, "twin": twin})
     return result
 
 
@@ -211,6 +212,7 @@ def add_videos_job(payload: dict) -> None:
             count = max(4, min(5000, int(payload.get("framesPerVideo") or 60)))
         except (TypeError, ValueError):
             count = 60
+        parts = [video_part(payload.get("part"), duration, video.name) for video, duration, _width, _height in videos]
         STATE.update(operation="extracting", busy=True, progress=0.0, error=None, log=[], detail=None, stage=None)
         ffmpeg, apple_extractor = ml_labeling_extractors(root)
         frames_dir = root / "frames"
@@ -224,7 +226,8 @@ def add_videos_job(payload: dict) -> None:
             def report(done: int, position=position, video=video, done_before=done_before) -> None:
                 STATE.update(progress=min(0.99, ((position - 1) * count + done) / total), detail={"phase": "extract", "videoIndex": position, "videoCount": len(videos), "videoName": video.name, "framesDone": done_before + done, "framesTarget": total, "startedAt": started})
 
-            section = even_section(0.0, max(duration, 1.0), count)
+            start, end = parts[position - 1]
+            section = even_section(start, max(end - start, 1.0), count)
             STATE.update(message=localized(f"Hole Bilder aus {video.name}", f"Taking images from {video.name}", f"Extrayendo imágenes de {video.name}", f"Extraction des images de {video.name}"))
             report(0)
             try:
@@ -298,10 +301,31 @@ def check_same_video(project: dict, video_id: str, video: Path, root: Path) -> N
         ))
 
 
-def moments_between(taken: list[float], duration: float, count: int, closed: tuple[float, float] | None = None) -> list[float]:
+def video_part(part: object, duration: float, name: str) -> tuple[float, float]:
+    """(start, end) in seconds of the stretch asked for: {"from": s, "to": s}.
+    Without one, the whole video. One part counts for videos of different lengths, so it is cut to fit."""
+    asked = part if isinstance(part, dict) else {}
+
+    def number(key: str) -> float | None:
+        value = asked.get(key)
+        return float(value) if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0 else None
+
+    start, end = number("from"), number("to")
+    start, end = start or 0.0, duration if end is None else min(end, duration)
+    if (start or end < duration) and end - start < 1:
+        raise RuntimeError(localized(
+            f"Der gewählte Teil liegt außerhalb von {name}.", f"The chosen part lies outside {name}.",
+            f"La parte elegida queda fuera de {name}.", f"La partie choisie est en dehors de {name}.",
+        ))
+    return start, end
+
+
+def moments_between(taken: list[float], duration: float, count: int, closed: tuple[float, float] | None = None, within: tuple[float, float] | None = None) -> list[float]:
     """`count` new moments of a video, each in the middle of the widest gap left. closed: a stretch
-    that belongs to the independent test; nothing for training may come from there."""
-    edges = sorted({0.0, *(min(max(moment, 0.0), duration) for moment in taken), duration})
+    that belongs to the independent test; nothing for training may come from there.
+    within: (start, end) when only that part of the video is asked for."""
+    low, high = within or (0.0, duration)
+    edges = sorted({low, *(min(max(moment, low), high) for moment in taken), high})
     gaps = [(b - a, a, b) for a, b in zip(edges, edges[1:]) if not (closed and a < closed[1] and b > closed[0])]
     moments: list[float] = []
     while gaps and len(moments) < count:
@@ -333,7 +357,7 @@ def more_images_job(payload: dict) -> None:
         test = [float(frame.get("timestamp") or 0) for frame in earlier if frame.get("heldOut")]
         all_test = len(test) == len(earlier)
         closed = (min(test) - 5, max(test) + 5) if test and not all_test else None
-        moments = moments_between([float(frame.get("timestamp") or 0) for frame in earlier], duration, count, closed)
+        moments = moments_between([float(frame.get("timestamp") or 0) for frame in earlier], duration, count, closed, video_part(payload.get("part"), duration, video.name))
         if not moments:
             raise RuntimeError(localized("In diesem Video ist kein Platz für weitere Bilder: Sie lägen zu dicht beieinander.", "There is no room for more images in this video: they would be too close together.", "No caben más imágenes en este vídeo: estarían demasiado juntas.", "Plus de place pour d’autres images dans cette vidéo : elles seraient trop proches."))
         name, started, tag = str(earlier[0].get("videoName") or video.name), time.time(), uuid.uuid4().hex[:6]

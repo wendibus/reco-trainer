@@ -1,5 +1,6 @@
 import { namesMatch, type ImportClassesInfo } from './ImportClassesDialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Part } from './VideoPart';
 import { type FieldGeometry } from './FieldGeometryEditor';
 import { extraText } from './extraText';
 import { editorText } from './editorText';
@@ -198,7 +199,7 @@ export function useTrainer() {
   // Before pre-labelling: offer to set the field boundary first when there is none yet (once per session).
   const [fieldOffer, setFieldOffer] = useState<null | (() => void)>(null);
   const [fieldOfferSkipped, setFieldOfferSkipped] = useState(false);
-  const [addingVideos, setAddingVideos] = useState<(MlLabelingInfo & { pick: VideoPick }) | null>(null);
+  const [addingVideos, setAddingVideos] = useState<(MlLabelingInfo & { pick: VideoPick; appended?: boolean }) | null>(null);
   const [mlLabeling, setMlLabeling] = useState<MlLabelingInfo | null>(null);
   const [workspaceView, setWorkspaceView] = useState<'training' | 'benchmark' | 'simulation' | 'hard-cases' | 'share' | 'augment'>('training');
   const [walkthroughOpen, setWalkthroughOpen] = useState(false);
@@ -633,8 +634,8 @@ export function useTrainer() {
     catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
   }
   /** Four-step interface: pick videos anywhere, then how many images. */
-  async function chooseNewVideos(pick: VideoPick) {
-    try { setAddingVideos({ ...(await post('/api/ml-labeling/select', { sport, pick })) as unknown as MlLabelingInfo, pick }); }
+  async function chooseNewVideos(pick: VideoPick, append = false) {
+    try { setAddingVideos({ ...(await post('/api/ml-labeling/select', { sport, pick, append })) as unknown as MlLabelingInfo, pick, appended: append }); }
     catch (error) { setWorker((current) => current ? { ...current, error: String(error) } : current); }
   }
   const [removedVideo, setRemovedVideo] = useState<string | null>(null);
@@ -651,12 +652,12 @@ export function useTrainer() {
     setRemovedVideo(null);
   }
   /** True when the file has moved and the user has to point at it first. */
-  async function moreImages(videoID: string, count: number, locate: boolean) {
-    return Boolean((await post('/api/more-images', { videoID, count, locate }) as { needsFile?: boolean }).needsFile);
+  async function moreImages(videoID: string, count: number, locate: boolean, part?: Part) {
+    return Boolean((await post('/api/more-images', { videoID, count, locate, part }) as { needsFile?: boolean }).needsFile);
   }
-  async function addVideos(videos: number[], count: number) {
+  async function addVideos(videos: number[], count: number, part?: Part) {
     setAddingVideos(null);
-    await runML('/api/add-videos/start', { videos, framesPerVideo: count });
+    await runML('/api/add-videos/start', { videos, framesPerVideo: count, part });
   }
   async function chooseMlLabelingVideos() {
     try { setMlLabeling((await post('/api/ml-labeling/select', { sport })) as unknown as MlLabelingInfo); }
