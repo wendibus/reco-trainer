@@ -8,6 +8,23 @@ type Item = { title: string; text: string };
  *  number in the header opens it again. Add the next version's entry at the top. */
 export const WHATS_NEW: { version: string; items: Record<Language, Item[]> }[] = [
   {
+    version: '0.39.7',
+    items: {
+      de: [
+        { title: 'Übernehmen und weiter', text: 'Neben „Auto übernehmen“ sitzt ein kleiner Pfeil. Ist er an, geht es nach dem Übernehmen (auch mit der Taste A) gleich zum nächsten Bild. Die Wahl merkt sich der Browser; anfangs ist sie aus.' },
+      ],
+      en: [
+        { title: 'Accept and move on', text: 'Next to “Accept auto” there is a small arrow. When it is on, accepting (also with the A key) goes straight to the next image. The browser remembers the choice; it starts off.' },
+      ],
+      es: [
+        { title: 'Aceptar y seguir', text: 'Junto a «Aceptar automático» hay una pequeña flecha. Si está activada, al aceptar (también con la tecla A) se pasa directamente a la siguiente imagen. El navegador recuerda la elección; al principio está desactivada.' },
+      ],
+      fr: [
+        { title: 'Accepter et continuer', text: 'À côté de « Accepter auto » se trouve une petite flèche. Quand elle est activée, accepter (aussi avec la touche A) passe directement à l’image suivante. Le navigateur retient le choix ; au départ il est désactivé.' },
+      ],
+    },
+  },
+  {
     version: '0.39.6',
     items: {
       de: [
