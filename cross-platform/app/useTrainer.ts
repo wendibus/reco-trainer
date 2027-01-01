@@ -461,6 +461,7 @@ export function useTrainer() {
         return;
       }
       if (editing && plain && !event.shiftKey && event.key.toLowerCase() === 'b') { event.preventDefault(); setSelectedAnnotationID(null); setMode('draw'); return; }
+      if (editing && plain && !event.shiftKey && event.key.toLowerCase() === 'a' && autoOnFrame > 0) { event.preventDefault(); if (!event.repeat) void acceptAutomatic(); return; }
       if (editing && plain && /^[1-9]$/.test(event.key)) {
         const next = categories[Number(event.key) - 1];
         if (next) { event.preventDefault(); void changeCategory(next); }
