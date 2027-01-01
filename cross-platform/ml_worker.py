@@ -422,6 +422,29 @@ def newest_checkpoint(project_root: Path, size: str) -> Path | None:
     return preferred_run_checkpoint(project_root / "runs" / size)
 
 
+def training_start_checkpoint(project_root: Path, size: str) -> Path | None:
+    """Where a new training of `size` continues from. Usually the active model, but a run of
+    this size that saved a best checkpoint after the model was activated (a cancelled training
+    whose state was not kept, for example) is newer work and is not thrown away."""
+    chosen = newest_checkpoint(project_root, size)
+    run_checkpoint = preferred_run_checkpoint(project_root / "runs" / size)
+    if chosen is None or run_checkpoint is None or chosen == run_checkpoint:
+        return chosen or run_checkpoint
+    for name in ("checkpoint_best_ema.pth", "checkpoint_best_total.pth"):
+        candidate = project_root / "runs" / size / name
+        if candidate.is_file() and candidate.stat().st_mtime > run_checkpoint.stat().st_mtime:
+            run_checkpoint = candidate
+    if run_checkpoint.suffix != ".pth":
+        return chosen
+    activated = chosen.stat().st_mtime
+    try:
+        stamp = load_json(project_root / "models" / "active.json").get("activatedAt")
+        activated = max(activated, datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp())
+    except (OSError, TypeError, ValueError, AttributeError, json.JSONDecodeError):
+        pass
+    return run_checkpoint if run_checkpoint.stat().st_mtime > activated else chosen
+
+
 def active_model_classes(project_root: Path, size: str) -> set[str] | None:
     """Classes the currently activated library model for this size was actually trained on.
 
@@ -3903,7 +3926,8 @@ def checkpoint_class_count(checkpoint: Path) -> int | None:
 
         payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
         weight = payload["state_dict"]["model.class_embed.weight"]
-        return int(weight.shape[0])
+        # RF-DETR builds its head for num_classes + 1 outputs (one for "no object").
+        return int(weight.shape[0]) - 1
     except (ImportError, OSError, RuntimeError, KeyError, TypeError, ValueError, AttributeError):
         return None
 
@@ -4071,7 +4095,9 @@ def train(args: argparse.Namespace) -> None:
     # whether this run actually starts from it - only use_continuation_checkpoint
     # (and resume_checkpoint) reflect the fresh_start override.
     fresh_start = bool(getattr(args, "fresh_start", False))
-    continuation_checkpoint = newest_checkpoint(project_root, args.model)
+    continuation_checkpoint = training_start_checkpoint(project_root, args.model)
+    # Only a run folder without any library model is the old single-checkpoint layout to archive.
+    legacy_checkpoint = newest_checkpoint(project_root, args.model)
     resume_checkpoint = None if fresh_start else validate_resume_checkpoint(
         interrupted_run_checkpoint(project_root, args.model, document), dataset_root, args.language
     )
@@ -4118,7 +4144,7 @@ def train(args: argparse.Namespace) -> None:
 
     # Older Reco Trainer versions kept only one mutable run checkpoint. Preserve
     # it before RF-DETR writes the next run into the same directory.
-    if continuation_checkpoint is not None and (project_root / "runs") in continuation_checkpoint.parents:
+    if legacy_checkpoint is not None and legacy_checkpoint == continuation_checkpoint and (project_root / "runs") in continuation_checkpoint.parents:
         legacy_summary = dict(document.get("lastTraining") or {})
         if not legacy_summary.get("testMetrics"):
             legacy_summary["testMetrics"] = latest_test_metrics(output_dir)
@@ -5066,6 +5092,17 @@ def train_batch(args: argparse.Namespace) -> None:
     print(json.dumps({"recommended": report["recommended"], "done": sum(item["status"] == "done" for item in results), "total": len(results)}), flush=True)
 
 
+def kept_run_checkpoint(run_dir: Path, since: float) -> Path | None:
+    """The best checkpoint a run wrote after `since`. RF-DETR does not always refresh both
+    files: an old checkpoint_best_total.pth from an earlier run can sit next to a new
+    checkpoint_best_ema.pth, so each name is judged by its own time."""
+    for name in ("checkpoint_best_total.pth", "checkpoint_best_ema.pth"):
+        candidate = run_dir / name
+        if candidate.is_file() and candidate.stat().st_mtime >= since:
+            return candidate
+    return None
+
+
 def keep_best(args: argparse.Namespace) -> None:
     """After a cancelled training: file the best checkpoint of the run so far, as a finished
     training would (evaluate on validation and test, lastTraining, model library, activate when
@@ -5083,8 +5120,8 @@ def keep_best(args: argparse.Namespace) -> None:
             f"{title} : pour les modèles YOLO, l’état d’un entraînement annulé ne peut pas encore être conservé.",
         ))
     run_dir = project_root / "runs" / name
-    checkpoint = next((run_dir / item for item in ("checkpoint_best_total.pth", "checkpoint_best_ema.pth") if (run_dir / item).is_file()), None)
-    if checkpoint is None or (args.since and checkpoint.stat().st_mtime < float(args.since)):
+    checkpoint = kept_run_checkpoint(run_dir, float(args.since or 0))
+    if checkpoint is None:
         raise SystemExit(localized(
             args.language,
             f"{title}: Dieses Training hat noch kein bestes Modell gespeichert (das geschieht nach der ersten Epoche). Es gibt nichts zu übernehmen.",

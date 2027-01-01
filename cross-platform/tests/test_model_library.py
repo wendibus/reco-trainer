@@ -320,6 +320,60 @@ class ResumeCheckpointValidationTests(unittest.TestCase):
         self.assertIsNone(ml_worker.dataset_class_count(dataset_root, "missing-split"))
 
 
+class CancelledRunCheckpointTests(unittest.TestCase):
+    """A cancelled run's work: found when kept, continued from when not, counted right."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.run = self.root / "runs" / "small"
+        self.run.mkdir(parents=True)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def _file(self, path: Path, when: float) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"weights")
+        _os.utime(path, (when, when))
+        return path
+
+    def _activate(self, weights: Path, activated: str) -> None:
+        ml_worker.atomic_json(self.root / "models" / "active.json", {
+            "modelSize": "small", "weights": str(weights.relative_to(self.root)), "activatedAt": activated,
+        })
+
+    def test_keep_best_takes_a_new_ema_checkpoint_next_to_an_old_total_one(self):
+        self._file(self.run / "checkpoint_best_total.pth", 1_000)
+        ema = self._file(self.run / "checkpoint_best_ema.pth", 5_000)
+        self.assertEqual(ml_worker.kept_run_checkpoint(self.run, 4_000), ema)
+
+    def test_keep_best_finds_nothing_when_the_run_saved_no_best_model(self):
+        self._file(self.run / "checkpoint_best_total.pth", 1_000)
+        self._file(self.run / "checkpoint_best_ema.pth", 1_000)
+        self.assertIsNone(ml_worker.kept_run_checkpoint(self.run, 4_000))
+
+    def test_training_continues_from_a_run_newer_than_the_active_model(self):
+        library = self._file(self.root / "models" / "library" / "old" / "checkpoint_best_total.pth", 1_000)
+        self._activate(library, "1970-01-01T00:20:00+00:00")
+        self._file(self.run / "checkpoint_best_total.pth", 1_000)
+        ema = self._file(self.run / "checkpoint_best_ema.pth", 5_000)
+        self.assertEqual(ml_worker.training_start_checkpoint(self.root, "small"), ema)
+
+    def test_training_keeps_a_model_activated_after_the_run(self):
+        library = self._file(self.root / "models" / "library" / "old" / "checkpoint_best_total.pth", 1_000)
+        self._activate(library, "1970-01-01T02:00:00+00:00")
+        self._file(self.run / "checkpoint_best_ema.pth", 5_000)
+        self.assertEqual(ml_worker.training_start_checkpoint(self.root, "small"), library.resolve())
+
+    def test_checkpoint_class_count_leaves_out_the_no_object_output(self):
+        checkpoint = self._file(self.run / "last.ckpt", 1_000)
+        weight = types.SimpleNamespace(shape=(5, 256))
+        fake_torch = types.SimpleNamespace(load=lambda *_, **__: {"state_dict": {"model.class_embed.weight": weight}})
+        with mock.patch.dict(sys.modules, {"torch": fake_torch}):
+            self.assertEqual(ml_worker.checkpoint_class_count(checkpoint), 4)
+
+
 class ActiveModelClassesTests(unittest.TestCase):
     """Which classes the active model knows: for all others it abstains when labeling."""
 
