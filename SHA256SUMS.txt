@@ -1,5 +1,5 @@
-958477406717656f26c974aa681c3c5eda82598c31fc6f93b466fb3b707e6bfc  Reco.Trainer.Docker.0.39.6.zip
-ae6faa5ef93e0a893cef834ab40ee652947026293b2e801636897a31e0ab69b6  Reco.Trainer.Linux.0.39.6.zip
-68d7d5dddc401a6ab660e7d967a018113fdc1f357a56ccf1a85f0a320a6a9539  Reco.Trainer.Payload.0.39.6.zip
-08a2972f95d57c53502bfa0bfd3e041338c521960c8dff17f4a156f1cb6e45aa  Reco.Trainer.Windows.0.39.6.zip
-f98c3415ac65e934dc206445f4140a3f1497e04755474863493955d35713a081  Reco.Trainer.Payload.0.39.6.zip.sig
+17a6392468450f08c7c2bc70da4023aab85a046bb772a722e88fa91771292bbf  Reco.Trainer.Docker.0.39.7.zip
+e10ddc4a18b70ee5f4b6a6f91d1848e018a4f8ffbdc30b387da351cebfc35c7e  Reco.Trainer.Linux.0.39.7.zip
+0509a5718e44658015326a1be74cde6b4fd72bbe7ee0169e0142a05f69f9d526  Reco.Trainer.Payload.0.39.7.zip
+a34d7b1b7d541473cfb341e219bd060c12cba75f26dee9191d6e8f1ea858c39f  Reco.Trainer.Windows.0.39.7.zip
+f4d812cdccf17e2cbb465b5b21b5f0417538e4867c6f0fae4892ba95204a6a29  Reco.Trainer.Payload.0.39.7.zip.sig
