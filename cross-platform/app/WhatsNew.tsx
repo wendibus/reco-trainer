@@ -8,6 +8,31 @@ type Item = { title: string; text: string };
  *  number in the header opens it again. Add the next version's entry at the top. */
 export const WHATS_NEW: { version: string; items: Record<Language, Item[]> }[] = [
   {
+    version: '0.39.6',
+    items: {
+      de: [
+        { title: 'Abbrechen und weitermachen', text: 'Nach einem abgebrochenen Training wird das bisher beste Modell jetzt zuverlässig übernommen. Ein neues Training setzt auf dem neuesten Stand auf statt auf einem älteren aktiven Modell, und ein unterbrochener Lauf wird wieder vollständig fortgesetzt.' },
+        { title: 'Schneller bei großen Bildern', text: 'Mit 768 px trainiert RF-DETR jetzt zwei Bilder auf einmal statt einem.' },
+        { title: 'Kleinigkeiten', text: 'Der Schalter „Ball nur, wenn dein Modell ihn auch findet“ hat wieder Abstand zum Text.' },
+      ],
+      en: [
+        { title: 'Cancel and carry on', text: 'After a cancelled training the best model so far is now kept reliably. A new training continues from the newest state instead of an older active model, and an interrupted run is fully resumed again.' },
+        { title: 'Faster with large images', text: 'At 768 px RF-DETR now trains two images at a time instead of one.' },
+        { title: 'Small things', text: 'The switch “Ball only when your model finds it too” has space next to its text again.' },
+      ],
+      es: [
+        { title: 'Cancelar y continuar', text: 'Tras cancelar un entrenamiento, el mejor modelo hasta ahora se conserva de forma fiable. Un nuevo entrenamiento continúa desde el estado más reciente en lugar de un modelo activo más antiguo, y una ejecución interrumpida vuelve a reanudarse por completo.' },
+        { title: 'Más rápido con imágenes grandes', text: 'A 768 px, RF-DETR entrena ahora dos imágenes a la vez en lugar de una.' },
+        { title: 'Detalles', text: 'El interruptor «Balón solo si tu modelo también lo encuentra» vuelve a tener espacio junto al texto.' },
+      ],
+      fr: [
+        { title: 'Annuler et continuer', text: 'Après un entraînement annulé, le meilleur modèle jusqu’ici est maintenant conservé de façon fiable. Un nouvel entraînement repart de l’état le plus récent au lieu d’un modèle actif plus ancien, et un entraînement interrompu reprend de nouveau entièrement.' },
+        { title: 'Plus rapide avec de grandes images', text: 'En 768 px, RF-DETR entraîne maintenant deux images à la fois au lieu d’une.' },
+        { title: 'Petites choses', text: 'L’interrupteur « Ballon seulement si votre modèle le trouve aussi » a de nouveau de l’espace à côté de son texte.' },
+      ],
+    },
+  },
+  {
     version: '0.39.5',
     items: {
       de: [
