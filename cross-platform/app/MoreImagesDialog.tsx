@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Language } from './useTrainer';
+import VideoPart, { useVideoPart, type Part } from './VideoPart';
 
 const text = {
   de: {
@@ -24,17 +25,19 @@ const text = {
 export default function MoreImagesDialog({ name, images, language, onCancel, onStart }: {
   name: string; images: number; language: Language; onCancel: () => void;
   /** Resolves to true when the video file has to be found first. */
-  onStart: (count: number, locate: boolean) => Promise<boolean>;
+  onStart: (count: number, locate: boolean, part?: Part) => Promise<boolean>;
 }) {
   const s = text[language];
   const [count, setCount] = useState('30');
   const [moved, setMoved] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const part = useVideoPart();
   async function submit() {
+    if (part.part === null) return;
     setWaiting(true);
     setError(null);
-    try { setMoved(await onStart(Math.min(1000, Math.max(1, Math.round(Number(count)) || 1)), moved)); }
+    try { setMoved(await onStart(Math.min(1000, Math.max(1, Math.round(Number(count)) || 1)), moved, part.part)); }
     catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     setWaiting(false);
   }
@@ -43,11 +46,12 @@ export default function MoreImagesDialog({ name, images, language, onCancel, onS
       <h2 id="more-images-title">{s.title}</h2>
       <p>{s.intro(name, images)}</p>
       <label className="add-videos-count">{s.count}<input autoFocus type="number" min={1} max={1000} value={count} onChange={(event) => setCount(event.target.value)} /></label>
+      <VideoPart state={part} language={language} />
       {moved && <p role="status">{s.moved}</p>}
       {error && <div className="benchmark-error" role="alert">{error}</div>}
       <div className="onnx-actions">
         <button data-hint={s.cancelHint} type="button" className="secondary-button" onClick={onCancel}>{s.cancel}</button>
-        <button data-hint={moved ? s.locateHint : s.runHint} type="submit" className="primary-button" disabled={waiting}>{moved ? s.locate : s.run}</button>
+        <button data-hint={moved ? s.locateHint : s.runHint} type="submit" className="primary-button" disabled={waiting || part.part === null}>{moved ? s.locate : s.run}</button>
       </div>
     </form>
   </div>;

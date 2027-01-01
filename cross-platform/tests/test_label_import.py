@@ -558,6 +558,21 @@ class RefreshKeepsFramesOfMissingVideosTests(unittest.TestCase):
                 moments = [frame["timestamp"] for frame in after["frames"]]
                 self.assertEqual((len(moments), moments), (7, sorted(moments)))
                 self.assertEqual([frame for frame in after["frames"] if frame["id"] in {item["id"] for item in project["frames"]}], project["frames"])
+                # Only a part of the video: new images all lie there.
+                ml_labeling.more_images_job({"videoID": key, "count": 3, "video": str(base / "moved.mp4"), "part": {"from": 16}})
+                added = {frame["timestamp"] for frame in ml_worker.load_json(root / "project.json")["frames"]} - set(moments)
+                self.assertEqual((len(added), min(added) >= 16), (3, True))
+                # A second video from elsewhere joins the list, and only its asked-for stretch is read.
+                with unittest.mock.patch.dict(_os.environ, {"RECO_VIDEO_FILES": str(base / "moved.mp4")}):
+                    local_worker.ml_labeling_select({"pick": "files"})
+                with unittest.mock.patch.dict(_os.environ, {"RECO_VIDEO_FILES": str(working / "waiting.mp4")}):
+                    info = local_worker.ml_labeling_select({"pick": "files", "append": True})
+                self.assertEqual([(video["name"], video["folder"]) for video in info["videos"]], [("moved.mp4", base.name), ("waiting.mp4", "work")])
+                ml_labeling.add_videos_job({"videos": [1], "framesPerVideo": 4, "part": {"from": 5, "to": 9}})
+                stretch = [frame["timestamp"] for frame in ml_worker.load_json(root / "project.json")["frames"] if frame["videoName"] == "waiting.mp4"]
+                self.assertEqual((len(stretch), min(stretch) >= 5, max(stretch) <= 9), (4, True, True))
+                with self.assertRaises(RuntimeError):
+                    ml_labeling.video_part({"from": 30}, 20.0, "short.mp4")
                 self.assertTrue(all((root / frame["relativePath"]).is_file() for frame in after["frames"]))
                 self.assertEqual(ml_labeling.find_video_source(after, key, working), base / "moved.mp4")
         finally:

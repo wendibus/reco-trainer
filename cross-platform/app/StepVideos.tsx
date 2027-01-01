@@ -107,7 +107,7 @@ export default function StepVideos({ trainer, go, onNewProject }: StepProps) {
       </details>
     </div></div>
     {removing && <RemoveVideoDialog name={removing.name} images={removing.images} labelled={removing.labelled} test={removing.test} language={language} onCancel={() => setRemoving(null)} onRemove={async () => { await removeVideo(removing.name, removing.ids); setRemoving(null); }} />}
-    {more && <MoreImagesDialog name={more.name} images={more.images} language={language} onCancel={() => setMore(null)} onStart={async (count, locate) => { const moved = await moreImages(more.id, count, locate); if (!moved) setMore(null); return moved; }} />}
+    {more && <MoreImagesDialog name={more.name} images={more.images} language={language} onCancel={() => setMore(null)} onStart={async (count, locate, part) => { const moved = await moreImages(more.id, count, locate, part); if (!moved) setMore(null); return moved; }} />}
     <footer className="steps-bar"><p>{missing.length ? s.missingFields(missing.length) : s.videosReady}</p>
       {missing.length > 0 && <button data-hint={h.field} type="button" className="secondary-button" onClick={() => go(1)}>{s.toLabel}</button>}
       {missing.length > 0 ? <button data-hint={h.field} type="button" className="primary-button" onClick={() => openField(missing[0])} disabled={isWorking}>{s.setField}</button>
