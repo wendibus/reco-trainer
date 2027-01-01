@@ -91,6 +91,10 @@ select { height:34px; padding:0 9px; border:1px solid #cbd3df; border-radius:7px
 .class-counts li { display:flex; align-items:center; gap:4px; }
 .class-counts span { width:8px; height:8px; border-radius:50%; }
 .edit-actions .accept { border-color:#8bd6ba; color:#177d58; }
+.edit-actions .accept-group { display:inline-flex; }
+.edit-actions .accept-group .accept { border-radius:6px 0 0 6px; }
+.edit-actions .accept-group .accept-next { border-color:#8bd6ba; border-left-width:0; border-radius:0 6px 6px 0; color:#9bb3a8; }
+.edit-actions .accept-group .accept-next.on { border-color:#177d58; background:#177d58; color:#fff; }
 .edit-actions .reject { border-color:#efb5ae; color:#a13d33; }
 .editor-shell { flex:1; min-height:0; display:grid; grid-template-rows:minmax(0,1fr); overflow:hidden; position:relative; border:1px solid #cfd7e2; border-radius:10px; background:#20252d; box-shadow:inset 0 0 0 1px rgba(255,255,255,.05); }
 .editor-shell.video-ready { grid-template-rows:minmax(0,1fr) 43px; }
