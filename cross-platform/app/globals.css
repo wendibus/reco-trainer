@@ -113,7 +113,8 @@ select { height:34px; padding:0 9px; border:1px solid #cbd3df; border-radius:7px
 .editor-controls { display:flex; align-items:center; gap:12px; padding:6px 9px; border-top:1px solid #cfd7e2; background:#f6f8fb; }
 .editor-controls > button { min-width:29px; height:29px; border:1px solid #cad3df; border-radius:6px; background:#fff; color:#334158; }
 .editor-controls > button.remove-frame { width:auto; padding:0 9px; border-color:#e1aaa4; color:#9b342a; font-size:9px; }
-.editor-controls > strong { min-width:54px; color:#5d697a; text-align:center; font-size:9px; }
+.editor-controls > strong { min-width:54px; color:#5d697a; text-align:center; font-size:9px; white-space:nowrap; }
+.editor-controls .frame-number { box-sizing:content-box; width:3ch; height:auto; padding:2px 3px; border:1px solid #cad3df; border-radius:5px; background:transparent; color:inherit; font:inherit; text-align:center; cursor:text; }
 .tool-button { min-height:29px; padding-block:4px; }
 .instruction { color:#737f90; font-size:9px; }
 .zoom-controls { display:flex; align-items:center; gap:5px; margin-left:auto; }
