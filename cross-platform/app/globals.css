@@ -87,6 +87,9 @@ select { height:34px; padding:0 9px; border:1px solid #cbd3df; border-radius:7px
 .tool-group button,.edit-actions button { min-height:30px; padding:5px 8px; border:1px solid #cbd4df; border-radius:6px; background:#fff; color:#40506a; font-size:9px; font-weight:700; }
 .tool-group button.active { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 11%,#fff); color:var(--accent); }
 .edit-actions { margin-left:auto; }
+.class-counts { display:flex; flex:0 0 auto; gap:12px; margin:0 0 0 6px; padding:0; list-style:none; font-size:11px; white-space:nowrap; }
+.class-counts li { display:flex; align-items:center; gap:4px; }
+.class-counts span { width:8px; height:8px; border-radius:50%; }
 .edit-actions .accept { border-color:#8bd6ba; color:#177d58; }
 .edit-actions .reject { border-color:#efb5ae; color:#a13d33; }
 .editor-shell { flex:1; min-height:0; display:grid; grid-template-rows:minmax(0,1fr); overflow:hidden; position:relative; border:1px solid #cfd7e2; border-radius:10px; background:#20252d; box-shadow:inset 0 0 0 1px rgba(255,255,255,.05); }
