@@ -109,7 +109,10 @@ class AppVersionTests(unittest.TestCase):
 class WindowsMemoryTests(unittest.TestCase):
     def test_memory_is_read_without_sysconf_on_windows(self):
         import gpu_diagnosis
-        with mock.patch.object(local_worker.os, "sysconf", side_effect=AttributeError, create=True), \
+        import graphics_card
+        # The ROCm check looks for the home folder, which cannot be found on Linux while os.name says Windows.
+        with mock.patch.object(graphics_card, "rocm_status", return_value=None), \
+                mock.patch.object(local_worker.os, "sysconf", side_effect=AttributeError, create=True), \
                 mock.patch.object(local_worker.os, "name", "nt"), \
                 mock.patch.object(gpu_diagnosis, "windows_memory_bytes", return_value=32 * 1024 ** 3):
             self.assertEqual(local_worker.hardware_summary()["memoryGB"], 32)
